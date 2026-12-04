@@ -1116,5 +1116,8 @@ describe("async result batch messages", () => {
 		);
 		expect(delivered).toBeDefined();
 		expect(JSON.stringify(delivered?.context.messages)).toContain("Inspect job output");
+		// The discarded prompt reaches the next scene only inside the capsule's copied user messages.
+		expect(JSON.stringify(delivered?.context.messages).match(/Obsolete task context/g)).toHaveLength(1);
+		expect(JSON.stringify(delivered?.context.messages)).toContain("\\nObsolete task context\\n</user-message>");
 	});
 });

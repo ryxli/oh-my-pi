@@ -7,9 +7,6 @@ You MUST use this format (sections can be omitted if not applicable):
 ## Goal
 [User goals; list multiple if session covers different tasks.]
 
-## Constraints & Preferences
-- [USER <date> "<quote>"] [Constraint or preference] (scope: this task | this session | standing)
-
 ## Progress
 
 ### Done

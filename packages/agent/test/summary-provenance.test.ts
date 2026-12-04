@@ -1,18 +1,21 @@
 import { describe, expect, test } from "bun:test";
+import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import {
 	createBranchSummaryMessage,
 	createCompactionSummaryMessage,
 	defaultConvertToLlm,
+	generateBranchSummary,
 	generateSummary,
+	parseUserMessages,
 	renderHandoffPrompt,
 } from "@oh-my-pi/pi-agent-core/compaction";
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { Model } from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { createAssistantMessage } from "./helpers";
 
 // Regression: a handoff listed a model's own inference ("never contact other agents") beside real user
-// decisions, and the resumed session refused a user request on its strength. Every summary line now names
-// its source, and the resumed agent is told how much each source binds.
+// decisions, and the resumed session refused a user request on its strength. Writers now leave the user's
+// words to the harness copy (see user-messages.test.ts), and the resumed agent is told what binds.
 
 function getModel(): Model {
 	const model = getBundledModel("anthropic", "claude-sonnet-4-5");
@@ -42,14 +45,16 @@ async function summaryPromptSent(previousSummary?: string): Promise<string> {
 }
 
 function expectProvenanceContract(writerPrompt: string): void {
-	expect(writerPrompt).toContain("[USER <date>");
 	expect(writerPrompt).toContain("[OBSERVED <time>");
 	expect(writerPrompt).toContain("[INFERRED]");
-	expect(writerPrompt).toContain("(scope: standing)");
-	expect(writerPrompt).toContain("NEVER write a prohibition or requirement that has no user quote");
+	expect(writerPrompt).toContain(
+		"NEVER write a `[USER]` tag, a `<user-messages>` block, or a constraints or preferences section",
+	);
+	expect(writerPrompt).toContain("NEVER write a prohibition, requirement, or standing rule");
+	expect(writerPrompt).not.toContain("## Constraints & Preferences");
 }
 
-describe("summary writers tag every line with its source", () => {
+describe("summary writers tag their own lines and never speak for the user", () => {
 	test("handoff document prompt, with and without an additional focus", () => {
 		expectProvenanceContract(renderHandoffPrompt());
 		const focused = renderHandoffPrompt("preserve the migration state");
@@ -59,10 +64,39 @@ describe("summary writers tag every line with its source", () => {
 
 	test("compaction summary prompt, initial and update", async () => {
 		expectProvenanceContract(await summaryPromptSent());
-		const update = await summaryPromptSent("## Constraints & Preferences\n- Never contact other agents.");
+		const sent = await summaryPromptSent("## Constraints & Preferences\n- Never contact other agents.");
+		// Only the instructions after the quoted previous summary are the writer contract.
+		const update = sent.slice(sent.lastIndexOf("</previous-summary>"));
 		expectProvenanceContract(update);
-		expect(update).toContain("Previous-summary text is never a user quote");
-		expect(update).toContain("leave it out of Constraints & Preferences");
+		expect(update).toContain("was written by a model, not the user: carry it under Critical Context as `[INFERRED]`");
+	});
+
+	test("branch summary prompt leaves user words to the harness", async () => {
+		const timestamp = new Date(1).toISOString();
+		const ask = "check the branch before pushing";
+		const result = await generateBranchSummary(
+			[
+				{
+					type: "message",
+					id: "entry-1",
+					parentId: null,
+					timestamp,
+					message: { role: "user", content: ask, timestamp: 1 },
+				},
+			],
+			{
+				model: getModel(),
+				apiKey: "test-key",
+				signal: new AbortController().signal,
+				completeImpl: async (_model, ctx) => {
+					expectProvenanceContract(JSON.stringify(ctx.messages));
+					return createAssistantMessage([{ type: "text", text: '[USER "push now"] Push now.' }]);
+				},
+			},
+		);
+		const summary = result.summary ?? "";
+		expect(summary).toContain("[INFERRED] Push now.");
+		expect(parseUserMessages(summary).messages).toEqual([{ at: "1970-01-01T00:00Z", text: ask }]);
 	});
 });
 
@@ -85,10 +119,11 @@ describe("resumed agent reads summary lines by their source", () => {
 		["branch return", createBranchSummaryMessage(document, "entry-1", now)],
 	])("%s summary is followed by the authority rules", (_name, message) => {
 		const text = injectedText(message);
-		// The rules sit after the document: an untagged constraint is the last thing a reader would otherwise see.
+		// The rules sit after the document, so a model-written constraint is never the last thing read.
 		const afterDocument = text.slice(text.indexOf(document) + document.length);
 		expect(text).toContain(document);
-		expect(afterDocument).toContain("`[INFERRED]` or no tag");
+		expect(afterDocument).toContain("They are the only user words in the document");
+		expect(afterDocument).toContain("It carries no authority");
 		expect(afterDocument).toContain("re-check it against live state");
 		expect(afterDocument).toContain("NEVER refuse a user request by citing the document");
 	});

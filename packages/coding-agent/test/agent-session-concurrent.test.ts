@@ -372,6 +372,15 @@ describe("AgentSession concurrent prompt guard", () => {
 		expect(continuations).toEqual([shouldContinue ? "continue" : "wait"]);
 		expect(mock.calls).toHaveLength(shouldContinue ? 2 : 1);
 		expect(capsuleEvents).toEqual(["message_start", "message_end"]);
+		// The discarded prompt survives only as the harness copy inside the capsule, never as a live turn.
+		expect(scene.messages.filter(message => message.role === "user")).toHaveLength(0);
+		const capsule = scene.messages.find(
+			message => message.role === "custom" && message.customType === "scene-cut-message",
+		);
+		expect(JSON.stringify(capsule)).toMatch(
+			/<user-message at=\\"[^"]+Z\\">\\nObsolete task context\\n<\/user-message>/,
+		);
+		expect(JSON.stringify(capsule)).not.toContain("Authoritative");
 		expect(JSON.stringify(scene.messages)).toContain("Inspect the retained artifact.");
 		if (shouldContinue) {
 			expect(JSON.stringify(mock.calls[1].context.messages)).toContain("Inspect the retained artifact.");

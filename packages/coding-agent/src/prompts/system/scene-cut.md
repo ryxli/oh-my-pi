@@ -1,6 +1,7 @@
 # Scene: {{label}}
 
-## Authoritative state
+## State
+Written by the model that staged this cut.
 {% for item in state %}
 - {{ item }}
 {% endfor %}
@@ -24,3 +25,9 @@
 
 ## Exit condition
 {{exit}}
+{% if userMessages %}
+
+{{ userMessages }}
+{% endif %}
+
+{{authority}}

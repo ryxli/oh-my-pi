@@ -6,10 +6,6 @@ You MUST use EXACT format:
 
 [What is the user trying to accomplish in this branch?]
 
-## Constraints & Preferences
-- [USER <date> "<quote>"] [Constraint or preference] (scope: this task | this session | standing)
-- [(none) if none mentioned]
-
 ## Progress
 
 ### Done
