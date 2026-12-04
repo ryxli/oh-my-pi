@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
- * `bun setup` entrypoint. Chains the four setup steps (install → native
- * addon build → coding-agent link → omp link). The native host build uses
+ * `bun setup` entrypoint. Installs dependencies, builds the native addon,
+ * and registers and links the dev launcher. The native host build uses
  * the local Cargo/N-API backend by default; set
  * `OMP_NATIVE_BUILD_BACKEND=bazel` to opt into bazel. Flags after `--` are
  * appended to the native build invocation.
@@ -55,14 +55,25 @@ function linkOmpWindows(repoRoot: string): number {
 	} catch {
 		// fall through to the default below
 	}
-	if (!globalBin) globalBin = path.join(process.env.BUN_INSTALL ?? path.join(os.homedir(), ".bun"), "bin");
+	if (!globalBin) {
+		globalBin =
+			process.env.BUN_INSTALL_BIN ?? path.join(process.env.BUN_INSTALL ?? path.join(os.homedir(), ".bun"), "bin");
+	}
 	const linkPath = path.join(globalBin, "omp");
 	try {
 		fs.mkdirSync(globalBin, { recursive: true });
-		try {
-			fs.unlinkSync(linkPath);
-		} catch {
-			// nothing to replace
+		const entry = fs.lstatSync(linkPath, { throwIfNoEntry: false });
+		if (entry) {
+			if (entry.isSymbolicLink() && fs.realpathSync(linkPath) === fs.realpathSync(target)) return 0;
+			if (
+				entry.isFile() &&
+				entry.size === fs.statSync(target).size &&
+				fs.readFileSync(linkPath).equals(fs.readFileSync(target))
+			) {
+				return 0;
+			}
+			console.error(`link-omp: refusing to replace ${linkPath}`);
+			return 1;
 		}
 		fs.symlinkSync(target, linkPath, "file");
 		console.log(`link-omp: linked ${linkPath} -> ${target}`);
@@ -70,7 +81,7 @@ function linkOmpWindows(repoRoot: string): number {
 	} catch (error) {
 		console.error(`link-omp: symlink failed (${error}), falling back to copy`);
 		try {
-			fs.copyFileSync(target, linkPath);
+			fs.copyFileSync(target, linkPath, fs.constants.COPYFILE_EXCL);
 			console.log(`link-omp: copied ${target} -> ${linkPath}`);
 			return 0;
 		} catch (copyError) {
@@ -83,8 +94,10 @@ function linkOmpWindows(repoRoot: string): number {
 const steps: Step[] = [
 	{ label: "bun install", cmd: ["bun", "install"] },
 	{ label: "build:native", cmd: ["bun", "run", "build:native", ...passthrough] },
-	{ label: "coding-agent link", cmd: ["bun", "--cwd=packages/coding-agent", "link"] },
-	{ label: "link omp", cmd: ["sh", "scripts/link-omp.sh"] },
+	...(process.platform === "win32"
+		? [{ label: "coding-agent link", cmd: ["bun", "--cwd=packages/coding-agent", "link"] }]
+		: []),
+	{ label: "link omp", cmd: ["sh", "scripts/link-omp.sh", "--register"] },
 ];
 
 for (const step of steps) {
