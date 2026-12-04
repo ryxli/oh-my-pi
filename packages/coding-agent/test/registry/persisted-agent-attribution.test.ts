@@ -44,15 +44,73 @@ const HEAD = [
 ];
 
 /** Writes a worker transcript beside an empty root session and registers it; returns its restored history. */
-async function historyFor(dir: string, id: string, records: string[]) {
+async function historyFor(dir: string, id: string, records: string[], head = HEAD) {
 	await Bun.write(path.join(dir, "main.jsonl"), "");
-	await Bun.write(path.join(dir, "main", `${id}.jsonl`), `${[...HEAD, ...records].join("\n")}\n`);
+	await Bun.write(path.join(dir, "main", `${id}.jsonl`), `${[...head, ...records].join("\n")}\n`);
 	const registry = new AgentRegistry();
 	await registerPersistedSubagents(registry, path.join(dir, "main.jsonl"));
 	return { registry, history: registry.get(id)?.history };
 }
 
 describe("persisted agent model attribution", () => {
+	it("excludes inherited assistant and auxiliary usage while retaining model attribution", async () => {
+		using tempDir = TempDir.createSync("@omp-attribution-fork-");
+		const inherited = [
+			...HEAD.slice(1),
+			assistant("a1", "si", SONNET, "stop", text("parent work"), 0.5, {
+				input: 10,
+				output: 20,
+				cacheRead: 700,
+				aiu: { nano: 4_000_000_000 },
+			}),
+			JSON.stringify({
+				type: "model_usage",
+				id: "u1",
+				parentId: "a1",
+				usage: { cost: { total: 2 }, aiu: { nano: 2_000_000_000 } },
+			}),
+			modelChange("m2", "u1", "openai-codex/gpt-5.6-sol", "fallback", true),
+		];
+		const { history } = await historyFor(
+			tempDir.path(),
+			"Fork",
+			[
+				assistant("a2", "m2", SOL, "error", [], 0.5, {
+					input: 10,
+					output: 20,
+					cacheRead: 120,
+					contextTokens: 0,
+					aiu: { nano: 1_000_000_000 },
+				}),
+				JSON.stringify({
+					type: "model_usage",
+					id: "u2",
+					parentId: "a2",
+					usage: { cost: { total: 0.25 }, aiu: { nano: 500_000_000 } },
+				}),
+			],
+			[
+				JSON.stringify({
+					type: "session",
+					id: "fork",
+					timestamp: "2026-08-07T10:34:37.300Z",
+					inheritedEntries: inherited.length,
+				}),
+				...inherited,
+			],
+		);
+		expect(history?.directCost).toBe(0.75);
+		expect(history?.directAiu).toEqual({ nano: 1_500_000_000, unknownCalls: 0 });
+		expect(history?.metrics?.requests).toBe(1);
+		expect(history?.metrics?.tokens).toBe(30);
+		expect(history?.metrics?.cacheReadTokens).toBe(120);
+		expect(history?.metrics?.cost).toBe(0.5);
+		expect(history?.metrics?.contextTokens).toBe(730);
+		expect(history?.resolvedModel).toBe("anthropic/claude-sonnet-5");
+		expect(history?.resolvedModelIsFallback).toBe(false);
+		expect(history?.modelRole).toBe("task");
+	});
+
 	it("reports the model that produced output, not a fallback that never served", async () => {
 		using tempDir = TempDir.createSync("omp-attribution-incident-");
 		// The incident: sonnet does the work, a chain candidate errors instantly.

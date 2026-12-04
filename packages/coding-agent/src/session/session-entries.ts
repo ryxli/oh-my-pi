@@ -115,6 +115,13 @@ export interface SessionHeader {
 	/** Local-only Task candidate, gated by the actual request model's cache policy; omitted from shares and HTML. */
 	taskPromptCacheKey?: string;
 	/**
+	 * Count of leading entries copied verbatim from the fork source, so usage
+	 * accounting can tell inherited history from work this session actually did.
+	 * A fork replays its parent's transcript into its own file; summing the whole
+	 * file bills the parent's spend to every descendant. Absent on non-forks.
+	 */
+	inheritedEntries?: number;
+	/**
 	 * Last entry a fork copied from its parent with the inherited spend reset (`forkFrom` with
 	 * `resetInheritedCost`). Model calls at or before it, in file order, are the parent's: billing
 	 * readers that see both transcripts leave them to the parent. Kept by sessions derived from the fork.

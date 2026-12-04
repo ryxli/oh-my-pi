@@ -213,6 +213,8 @@ export type AgentStreaming =
 export interface AgentProgress extends WireAgentProgress {
 	agentSource: AgentSource;
 	assignment?: string;
+	/** Cumulative cached input reads, separate from newly processed tokens. */
+	cacheReadTokens?: number;
 	/**
 	 * What the model is producing now, while a response streams. A call it finished writing stays
 	 * until it starts running ({@link currentTool}); reasoning and prose clear when the response ends.
