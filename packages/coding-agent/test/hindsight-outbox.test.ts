@@ -80,7 +80,7 @@ function fixture(overrides: Record<string, unknown> = {}, sessionId = "session-a
 	const session = {
 		sessionId,
 		settings,
-		sessionManager: { getCwd: () => "/projects/alpha", getEntries: () => entries },
+		sessionManager: { getCwd: () => "/projects/alpha", getEntries: () => entries, getSessionId: () => sessionId },
 		getHindsightSessionState: () => current,
 		setHindsightSessionState: (next: HindsightSessionState | undefined) => {
 			const previous = current;

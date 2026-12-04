@@ -34,14 +34,14 @@ export const hindsightBackend: MemoryBackend = {
 
 	async start(options: MemoryBackendStartOptions): Promise<void> {
 		const { session, settings } = options;
-		const sessionId = session.sessionId;
-		if (!sessionId) return;
 
 		// Subagents alias the parent's state so recall/retain/reflect tool calls
 		// persist to the same Hindsight bank. Auto-recall and auto-retain stay
 		// with the parent — running them per subagent would double-recall and
 		// pollute the bank with internal exploration transcripts.
 		if (options.taskDepth > 0) {
+			const sessionId = session.sessionId;
+			if (!sessionId) return;
 			const parent = options.parentHindsightSessionState;
 			if (!parent) return;
 			const previous = session.setHindsightSessionState(
@@ -304,7 +304,7 @@ async function installPrimaryState(
 	banksSet: HindsightBankSet,
 	subagentEventBus: EventBus | undefined,
 ): Promise<HindsightSessionState | undefined> {
-	const sessionId = session.sessionId;
+	const sessionId = session.sessionManager.getSessionId();
 	if (!sessionId) return undefined;
 
 	const config = loadHindsightConfig(settings);
