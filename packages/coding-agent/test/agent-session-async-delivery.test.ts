@@ -1069,4 +1069,52 @@ describe("async result batch messages", () => {
 		const oldConsumerDetails: { jobs: Array<{ jobId: string; label?: string }> } = completed!.details!;
 		expect(oldConsumerDetails.jobs.map(job => `${job.jobId}:${job.label ?? ""}`)).toEqual(["render-job:render task"]);
 	});
+	it("delivers a preserved job once after the scene reset readiness barrier", async () => {
+		const { mock, manager } = await startSession({ agentId: "SceneOwner" });
+		const job = Promise.withResolvers<string>();
+		manager.register("bash", "scene job", () => job.promise, { id: "scene-job", ownerId: "SceneOwner" });
+		const resetting = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const refreshBase = session.refreshBaseSystemPrompt.bind(session);
+		const refresh = vi.spyOn(session, "refreshBaseSystemPrompt").mockImplementation(async () => {
+			resetting.resolve();
+			await release.promise;
+			await refreshBase();
+		});
+		session.stageSceneCut({
+			label: "Retain job",
+			state: ["Job remains owned"],
+			objective: "Inspect job output",
+			exit: "Done",
+			continue: true,
+		});
+		const pending = session.prompt("Obsolete task context");
+		await resetting.promise;
+		try {
+			job.resolve("PRESERVED SCENE RESULT");
+			await manager.waitForOwnerJobs("SceneOwner");
+			expect(session.isSessionTransitioning).toBe(true);
+			expect(session.wakeSources).toBeDefined();
+			expect(manager.isJobResultConsumed("scene-job")).toBe(false);
+			expect(mock.calls).toHaveLength(1);
+		} finally {
+			release.resolve();
+		}
+		await pending;
+		await settleOwnedJobs(manager);
+		refresh.mockRestore();
+		expect(session.wakeSources).toBeUndefined();
+		expect(manager.isJobResultConsumed("scene-job")).toBe(true);
+		expect(
+			session.messages.filter(message => JSON.stringify(message).includes("PRESERVED SCENE RESULT")),
+		).toHaveLength(1);
+		expect(
+			session.messages.filter(message => message.role === "custom" && message.customType === "scene-cut-message"),
+		).toHaveLength(1);
+		const delivered = mock.calls.find(call =>
+			JSON.stringify(call.context.messages).includes("PRESERVED SCENE RESULT"),
+		);
+		expect(delivered).toBeDefined();
+		expect(JSON.stringify(delivered?.context.messages)).toContain("Inspect job output");
+	});
 });
