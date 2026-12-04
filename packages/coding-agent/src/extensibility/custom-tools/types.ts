@@ -21,6 +21,7 @@ import type { CompactionResult } from "@oh-my-pi/pi-agent-core/compaction";
 import type { FetchImpl, Model, Static, TSchema } from "@oh-my-pi/pi-ai";
 import type { RenderResultOptions } from "../../tools/details/renderer";
 import type { logger as PiLogger } from "@oh-my-pi/pi-utils";
+import type { RegisterBackgroundJob } from "../../async";
 import type { Rule } from "../../capability/rule";
 import type { ModelRegistry } from "../../config/model-registry";
 import type { Settings } from "../../config/settings";
@@ -104,6 +105,13 @@ export interface CustomToolContext {
 	fetch?: FetchImpl;
 	/** Calling session's `local://` root mapping for tools that bridge out of the OMP process. */
 	localProtocolOptions?: LocalProtocolOptions;
+	/**
+	 * Register a background job owned by this session and return its ID.
+	 * The run body's resolved string is delivered to the agent. Use `reportProgress`
+	 * to update the job while it runs. If this function is unavailable, run the
+	 * work in the foreground.
+	 */
+	registerBackgroundJob?: RegisterBackgroundJob;
 	/** Whether to auto-approve all destructive tool operations (--auto-approve CLI flag) */
 	autoApprove?: boolean;
 	/** The calling tool call's UI, when it can reach the user (MCP elicitations ask through it). */
