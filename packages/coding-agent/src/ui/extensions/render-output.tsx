@@ -97,12 +97,19 @@ export function isCompactOutput(output: unknown): boolean {
 }
 
 /**
- * The rows of `rows` at `width`, each cut to it. A throw draws one error row
- * and is passed to `onError`.
+ * The rows of `rows` at `width`, each cut to it. A throw or malformed return
+ * draws one error row and is passed to `onError`.
  */
 export function paintRows(rows: ExtensionRows, width: number, onError?: (error: unknown) => void): string[] {
 	try {
-		return rows.render(width).map(row => truncate(row, width, ""));
+		const output = rows.render(width);
+		if (!Array.isArray(output)) throw new TypeError("renderer must return an array of strings");
+		const lines: string[] = [];
+		for (const row of output) {
+			if (typeof row !== "string") throw new TypeError("renderer must return an array of strings");
+			lines.push(truncate(row, width, ""));
+		}
+		return lines;
 	} catch (error) {
 		onError?.(error);
 		const message = error instanceof Error ? error.message : String(error);

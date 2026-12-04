@@ -62,6 +62,20 @@ describe("extension tool render hooks", () => {
 		expect(screen.map(row => row.trim())).toEqual(["call needle", "result rows"]);
 	});
 
+	it.each([
+		{ description: "a map-like object", output: { map: () => ["untrusted row"] } },
+		{ description: "mixed row types", output: ["untrusted row", 42] },
+		{ description: "sparse rows", output: Array<string>(1) },
+	])("contains malformed tool renderer output: $description", ({ output }) => {
+		const screen = blockScreen({
+			renderCall: () => ({ render: () => ["valid call"] }),
+			renderResult: () => ({ render: () => output }),
+		}).join("\n");
+		expect(screen).toContain("valid call");
+		expect(screen).toContain("extension render failed");
+		expect(screen).not.toContain("untrusted row");
+	});
+
 	it("hands renderers the extension theme", () => {
 		const renderCall = vi.fn((_args: never, _options: unknown, theme: ExtensionTheme) => ({
 			render: () => [theme.bold("x")],
