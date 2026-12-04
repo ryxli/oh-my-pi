@@ -8,7 +8,7 @@ import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-ent
 import { asGlobalFetch } from "./helpers/fetch-mock";
 import { hindsightConfig } from "./helpers/Ucodingagen27";
 
-function retainHarness(timestamp: string) {
+function retainHarness(retainMode: "full-session" | "last-turn" = "full-session") {
 	const items: { content: string; timestamp: string }[] = [];
 	vi.spyOn(globalThis, "fetch").mockImplementation(
 		asGlobalFetch(async (_url, init) => {
@@ -23,18 +23,18 @@ function retainHarness(timestamp: string) {
 		sessionId,
 		client: new HindsightApi({ baseUrl: "http://hindsight.local" }),
 		bankId: "personal",
-		config: hindsightConfig({ bankId: "personal", scoping: "per-project-tagged" }),
+		config: hindsightConfig({ bankId: "personal", scoping: "per-project-tagged", retainMode }),
 		session: {
 			sessionId,
 			sessionManager: {
 				getEntries: () => entries,
-				getHeader: () => ({ type: "session", id: sessionId, timestamp, cwd: "/tmp" }),
+				getHeader: () => ({ type: "session", id: sessionId, timestamp: SESSION_START, cwd: "/tmp" }),
 			},
 			getHindsightSessionState: () => state,
 		} as object as AgentSession,
 		banksSet: new Set(["personal"]),
 	});
-	return { items, entries, retain: () => state.retainSession(extractMessages(entries)) };
+	return { items, entries, state, retain: () => state.retainSession(extractMessages(entries)) };
 }
 
 function expectSameInstant(actual: unknown, isoUtc: string): void {
@@ -127,30 +127,38 @@ describe("Hindsight conversation source timestamps", () => {
 		expect(extracted.some(m => m.content.includes("secret tool output"))).toBe(false);
 	});
 
-	it("uses the same session-start timestamp as the conversation grows", async () => {
-		const { entries, items, retain } = retainHarness(SESSION_START);
-		await retain();
-		const timestamp = "2026-08-21T15:00:00.000Z";
-		entries.push({
-			type: "message",
-			id: "u2",
-			parentId: "a1",
-			timestamp,
-			message: { role: "user", content: "same conversation, later thursday turn", timestamp: Date.parse(timestamp) },
-		});
-		await retain();
-		expect(items).toHaveLength(2);
-		for (const item of items) expectSameInstant(item.timestamp, SESSION_START);
-		expect(items[0].content).toContain(`[timestamp: ${USER_TS}]`);
-		expect(items[0].content).toContain(`[timestamp: ${ASSISTANT_TS}]`);
-		expect(items[1].content).toContain("same conversation, later thursday turn");
-		expect(items[1].content).not.toMatch(/internal monologue|secret tool output|<memories>/);
-	});
+	it.each(["full-session", "last-turn"] as const)(
+		"dates each %s retain by its newest message, not the session start",
+		async retainMode => {
+			const { entries, items, retain } = retainHarness(retainMode);
+			await retain();
+			const timestamp = "2026-08-21T15:00:00.000Z";
+			entries.push({
+				type: "message",
+				id: "u2",
+				parentId: "a1",
+				timestamp,
+				message: {
+					role: "user",
+					content: "same conversation, later thursday turn",
+					timestamp: Date.parse(timestamp),
+				},
+			});
+			await retain();
+			expect(items).toHaveLength(2);
+			expectSameInstant(items[0].timestamp, ASSISTANT_TS);
+			expectSameInstant(items[1].timestamp, timestamp);
+			expect(items[0].content).toContain(`[timestamp: ${USER_TS}]`);
+			expect(items[0].content).toContain(`[timestamp: ${ASSISTANT_TS}]`);
+			expect(items[1].content).toContain("same conversation, later thursday turn");
+			expect(items[1].content).not.toMatch(/internal monologue|secret tool output|<memories>/);
+		},
+	);
 
-	it("falls back to retain time for an invalid session header timestamp", async () => {
-		const { items, retain } = retainHarness("not-a-date");
+	it("falls back to retain time when no retained message carries a timestamp", async () => {
+		const { items, state } = retainHarness();
 		const before = Date.now();
-		await retain();
+		await state.retainSession([{ role: "user", content: "an untimed message" }]);
 		expect(items).toHaveLength(1);
 		const retainedAt = Date.parse(items[0].timestamp);
 		expect(retainedAt).toBeGreaterThanOrEqual(before - 1_000);
