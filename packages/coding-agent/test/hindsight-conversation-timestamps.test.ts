@@ -10,7 +10,11 @@ import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-ent
 import { asGlobalFetch } from "./helpers/fetch-mock";
 import { hindsightConfig } from "./helpers/Ucodingagen27";
 
-function retainHarness(timestamp: string, settings = Settings.isolated(), retainTags?: string[]) {
+function retainHarness(
+	retainMode: "full-session" | "last-turn" = "full-session",
+	settings = Settings.isolated(),
+	retainTags?: string[],
+) {
 	const items: { content: string; timestamp: string; tags?: string[] }[] = [];
 	vi.spyOn(globalThis, "fetch").mockImplementation(
 		asGlobalFetch(async (_url, init) => {
@@ -28,6 +32,7 @@ function retainHarness(timestamp: string, settings = Settings.isolated(), retain
 		config: hindsightConfig({
 			bankId: "personal",
 			scoping: "per-project-tagged",
+			retainMode,
 			conversationTags: loadHindsightConfig(settings).conversationTags,
 		}),
 		retainTags,
@@ -35,13 +40,13 @@ function retainHarness(timestamp: string, settings = Settings.isolated(), retain
 			sessionId,
 			sessionManager: {
 				getEntries: () => entries,
-				getHeader: () => ({ type: "session", id: sessionId, timestamp, cwd: "/tmp" }),
+				getHeader: () => ({ type: "session", id: sessionId, timestamp: SESSION_START, cwd: "/tmp" }),
 			},
 			getHindsightSessionState: () => state,
 		} as object as AgentSession,
 		banksSet: new Set(["personal"]),
 	});
-	return { items, entries, retain: () => state.retainSession(extractMessages(entries)) };
+	return { items, entries, state, retain: () => state.retainSession(extractMessages(entries)) };
 }
 
 function expectSameInstant(actual: unknown, isoUtc: string): void {
@@ -134,30 +139,38 @@ describe("Hindsight conversation source timestamps", () => {
 		expect(extracted.some(m => m.content.includes("secret tool output"))).toBe(false);
 	});
 
-	it("uses the same session-start timestamp as the conversation grows", async () => {
-		const { entries, items, retain } = retainHarness(SESSION_START);
-		await retain();
-		const timestamp = "2026-08-21T15:00:00.000Z";
-		entries.push({
-			type: "message",
-			id: "u2",
-			parentId: "a1",
-			timestamp,
-			message: { role: "user", content: "same conversation, later thursday turn", timestamp: Date.parse(timestamp) },
-		});
-		await retain();
-		expect(items).toHaveLength(2);
-		for (const item of items) expectSameInstant(item.timestamp, SESSION_START);
-		expect(items[0].content).toContain(`[timestamp: ${USER_TS}]`);
-		expect(items[0].content).toContain(`[timestamp: ${ASSISTANT_TS}]`);
-		expect(items[1].content).toContain("same conversation, later thursday turn");
-		expect(items[1].content).not.toMatch(/internal monologue|secret tool output|<memories>/);
-	});
+	it.each(["full-session", "last-turn"] as const)(
+		"dates each %s retain by its newest message, not the session start",
+		async retainMode => {
+			const { entries, items, retain } = retainHarness(retainMode);
+			await retain();
+			const timestamp = "2026-08-21T15:00:00.000Z";
+			entries.push({
+				type: "message",
+				id: "u2",
+				parentId: "a1",
+				timestamp,
+				message: {
+					role: "user",
+					content: "same conversation, later thursday turn",
+					timestamp: Date.parse(timestamp),
+				},
+			});
+			await retain();
+			expect(items).toHaveLength(2);
+			expectSameInstant(items[0].timestamp, ASSISTANT_TS);
+			expectSameInstant(items[1].timestamp, timestamp);
+			expect(items[0].content).toContain(`[timestamp: ${USER_TS}]`);
+			expect(items[0].content).toContain(`[timestamp: ${ASSISTANT_TS}]`);
+			expect(items[1].content).toContain("same conversation, later thursday turn");
+			expect(items[1].content).not.toMatch(/internal monologue|secret tool output|<memories>/);
+		},
+	);
 
-	it("falls back to retain time for an invalid session header timestamp", async () => {
-		const { items, retain } = retainHarness("not-a-date");
+	it("falls back to retain time when no retained message carries a timestamp", async () => {
+		const { items, state } = retainHarness();
 		const before = Date.now();
-		await retain();
+		await state.retainSession([{ role: "user", content: "an untimed message" }]);
 		expect(items).toHaveLength(1);
 		const retainedAt = Date.parse(items[0].timestamp);
 		expect(retainedAt).toBeGreaterThanOrEqual(before - 1_000);
@@ -172,20 +185,20 @@ describe("Hindsight conversation tags", () => {
 		const settings = Settings.isolated({
 			"hindsight.conversationTags": [" source:chat", "harness:omp ", " project:pi ", "source:chat"],
 		});
-		const { items, retain } = retainHarness(SESSION_START, settings, ["project:pi"]);
+		const { items, retain } = retainHarness("full-session", settings, ["project:pi"]);
 		await retain();
 		expect(items[0].tags).toEqual(["project:pi", "source:chat", "harness:omp"]);
 	});
 
 	it("preserves the original tags when no conversation tags are configured", async () => {
-		const { items, retain } = retainHarness(SESSION_START, Settings.isolated(), ["project:pi"]);
+		const { items, retain } = retainHarness("full-session", Settings.isolated(), ["project:pi"]);
 		await retain();
 		expect(items[0].tags).toEqual(["project:pi"]);
 	});
 
 	it("uses configured tags without a project tag and skips invalid entries", async () => {
 		const settings = Settings.isolated({ "hindsight.conversationTags": ["harness:omp", 42, " "] });
-		const { items, retain } = retainHarness(SESSION_START, settings);
+		const { items, retain } = retainHarness("full-session", settings);
 		await retain();
 		expect(items[0].tags).toEqual(["harness:omp"]);
 	});

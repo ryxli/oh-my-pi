@@ -304,6 +304,14 @@ function extendRetentionPrefixKey(key: string, messages: HindsightMessage[], fro
 	return key;
 }
 
+function newestMessageTimestamp(messages: HindsightMessage[]): Date | undefined {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const parsed = new Date(messages[i]?.timestamp ?? "");
+		if (!Number.isNaN(parsed.getTime())) return parsed;
+	}
+	return undefined;
+}
+
 /** Per-session Hindsight runtime state owned by its AgentSession. */
 export class HindsightSessionState implements HindsightSessionStateApi {
 	/** Session id used for retain-queue metadata. */
@@ -478,16 +486,6 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 		}
 	}
 
-	#sessionSourceTimestamp(): Date | undefined {
-		const header = this.session.sessionManager?.getHeader?.();
-		const timestamp = header?.timestamp;
-		if (typeof timestamp !== "string") return undefined;
-		const trimmed = timestamp.trim();
-		if (!trimmed) return undefined;
-		const parsed = new Date(trimmed);
-		return Number.isNaN(parsed.getTime()) ? undefined : parsed;
-	}
-
 	/**
 	 * Sends the transcript. `windowTurns` sizes the chunk in `last-turn` mode (default
 	 * `retainEveryNTurns + retainOverlapTurns`); `signal` cancels a retain that has not
@@ -507,7 +505,6 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 		} = {},
 	): Promise<void> {
 		const retainedAt = new Date();
-		const sourceTimestamp = this.#sessionSourceTimestamp() ?? retainedAt;
 		const retainFullWindow = this.config.retainMode === "full-session";
 		const persist = options.persist;
 		let documentId: string;
@@ -515,6 +512,9 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 		let nextCachedTranscript: string | undefined;
 		let prefixKey = "";
 		let hashedThrough = 0;
+		// Dated by the newest retained message: Hindsight's delta retain re-extracts only changed
+		// chunks, so facts from earlier chunks keep the date they were first retained with.
+		let sourceTimestamp: Date;
 
 		if (retainFullWindow) {
 			// Every snapshot, a persisted session-end one included, upserts the one session
@@ -534,6 +534,7 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 			if (!newPart) return;
 			nextCachedTranscript = this.#cachedTranscript ? `${this.#cachedTranscript}\n\n${newPart}` : newPart;
 			transcript = nextCachedTranscript;
+			sourceTimestamp = newestMessageTimestamp(messages) ?? retainedAt;
 		} else {
 			const windowTurns = options.windowTurns ?? this.config.retainEveryNTurns + this.config.retainOverlapTurns;
 			const target = sliceLastTurnsByUserBoundary(messages, windowTurns);
@@ -548,6 +549,7 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 			const { transcript: windowTranscript } = prepareRetentionTranscript(target, true, { includeTimestamps: true });
 			if (!windowTranscript) return;
 			transcript = windowTranscript;
+			sourceTimestamp = newestMessageTimestamp(target) ?? retainedAt;
 		}
 
 		const { conversationTags } = this.config;
