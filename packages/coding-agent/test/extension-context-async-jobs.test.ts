@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import type {
 	ExtensionAsyncJobAccess,
@@ -25,6 +25,7 @@ describe("ExtensionRunner async job context", () => {
 		const ctx = createRunner().createContext();
 		expect(ctx.getAsyncJobSnapshot()).toBeNull();
 		expect(ctx.cancelAsyncJob("job-1")).toBe(false);
+		expect(ctx.registerBackgroundJob).toBeUndefined();
 	});
 
 	it("cancels through the owning session", () => {
@@ -39,5 +40,15 @@ describe("ExtensionRunner async job context", () => {
 		expect(ctx.cancelAsyncJob("job-1")).toBe(true);
 		expect(ctx.cancelAsyncJob("job-2")).toBe(false);
 		expect(cancelled).toEqual(["job-1", "job-2"]);
+	});
+
+	it("exposes registration only to the runner's owning agent", () => {
+		const registerBackgroundJob = vi.fn(() => "job-1");
+		const runner = createRunner({ getSnapshot: () => null, cancel: () => false, registerBackgroundJob });
+		const run = async () => "done";
+		expect(runner.createContext().registerBackgroundJob?.("Work", run)).toBe("job-1");
+		expect(registerBackgroundJob).toHaveBeenCalledWith("Work", run);
+		const delegated = runner.createContext(undefined, undefined, { ...runner.createContext().agent, id: "advisor" });
+		expect(delegated.registerBackgroundJob).toBeUndefined();
 	});
 });

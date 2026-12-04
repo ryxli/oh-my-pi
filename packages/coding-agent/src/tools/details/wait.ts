@@ -3,6 +3,7 @@ import { type ConfiguredThinkingLevel } from "../../utils/render-utils";
 import type { StructuredSubagentOutput } from "../../task/task-details";
 import { type JobWidgetView } from "./job-widget";
 import type { IrcDeliveryReceipt } from "../../irc/irc-types";
+import type { AsyncJobType } from "../../async/job-manager";
 
 /** Whether a wait snapshot contains only running jobs and no cancellations. */
 export function isWaitingPollDetails(details: unknown): boolean {
@@ -18,7 +19,7 @@ export type CoordinationOp = "send" | "wait" | "cancel";
 /** Background-job row surfaced by `wait`/`cancel` results and `proc://` listings. */
 export interface JobSnapshot {
 	id: string;
-	type: "bash" | "task" | "eval";
+	type: AsyncJobType;
 	status: "running" | "completed" | "failed" | "cancelled";
 	label: string;
 	/** What the job is for, in the model's words (a process job's `label` is its command line). */

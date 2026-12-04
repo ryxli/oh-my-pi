@@ -1437,6 +1437,7 @@ function createCustomToolContext(ctx: ExtensionContext): CustomToolContext {
 		ui: ctx.toolContext?.ui,
 		hasUI: ctx.toolContext?.hasUI,
 		toolCall: ctx.toolContext?.toolCall,
+		registerBackgroundJob: ctx.registerBackgroundJob,
 	};
 }
 
@@ -4095,6 +4096,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			{
 				getSnapshot: () => (hasSession ? session.getAsyncJobSnapshot() : null),
 				cancel: id => hasSession && session.cancelAsyncJob(id),
+				registerBackgroundJob: scopedAsyncJobManager
+					? (label, run) => scopedAsyncJobManager.register("tool", label, run, { ownerId: resolvedAgentId })
+					: undefined,
 			},
 			Object.freeze({
 				kind: isSubagentSession ? "sub" : "main",
