@@ -257,6 +257,8 @@ interface RequestOptions {
 export interface HindsightClientApi {
 	retain(bankId: string, content: string, options?: RetainOptions): Promise<RetainResponse>;
 	retainBatch(bankId: string, items: MemoryItemInput[], options?: RetainBatchOptions): Promise<RetainResponse>;
+	/** @internal Sends items already redacted by the durable outbox. */
+	sendOutboxBatch?(bankId: string, items: MemoryItemInput[]): Promise<RetainResponse>;
 	recall(bankId: string, query: string, options?: RecallOptions): Promise<RecallResponse>;
 	reflect(bankId: string, query: string, options?: ReflectOptions): Promise<ReflectResponse>;
 	createBank(bankId: string, options?: CreateBankOptions): Promise<BankProfileResponse>;
@@ -307,7 +309,7 @@ export class HindsightApi implements HindsightClientApi {
 	}
 
 	async retain(bankId: string, content: string, options?: RetainOptions): Promise<RetainResponse> {
-		const item = buildMemoryItem({
+		const item = redactRetainItem({
 			content,
 			timestamp: options?.timestamp,
 			context: options?.context,
@@ -322,7 +324,7 @@ export class HindsightApi implements HindsightClientApi {
 			`/v1/default/banks/${encodeURIComponent(bankId)}/memories`,
 			"retain",
 			{
-				body: { items: [item], async: options?.async },
+				body: { items: [buildMemoryItem(item)], async: options?.async },
 				signal: options?.signal,
 				timeoutMs: this.#retainTimeoutMs,
 			},
@@ -337,6 +339,18 @@ export class HindsightApi implements HindsightClientApi {
 	 * Per-item `documentId` wins; `options.documentId` only fills the gaps.
 	 */
 	async retainBatch(bankId: string, items: MemoryItemInput[], options?: RetainBatchOptions): Promise<RetainResponse> {
+		return this.#postRetainBatch(bankId, items.map(redactRetainItem), options);
+	}
+
+	sendOutboxBatch(bankId: string, items: MemoryItemInput[]): Promise<RetainResponse> {
+		return this.#postRetainBatch(bankId, items, { async: true });
+	}
+
+	async #postRetainBatch(
+		bankId: string,
+		items: MemoryItemInput[],
+		options?: RetainBatchOptions,
+	): Promise<RetainResponse> {
 		const processed = items.map(item => {
 			const built = buildMemoryItem(item);
 			if (built.document_id === undefined && options?.documentId !== undefined) {
@@ -667,13 +681,19 @@ interface BuiltMemoryItem {
 	update_mode?: UpdateMode;
 }
 
-function buildMemoryItem(input: MemoryItemInput): BuiltMemoryItem {
+function redactRetainItem(input: MemoryItemInput): MemoryItemInput {
 	const item = redactMemoryTextFields(input);
+	if (item.context === undefined) return item;
+	const context = redactMemorySecrets(item.context);
+	return context === item.context ? item : { ...item, context };
+}
+
+function buildMemoryItem(item: MemoryItemInput): BuiltMemoryItem {
 	const out: BuiltMemoryItem = { content: item.content };
 	if (item.timestamp !== undefined) {
 		out.timestamp = item.timestamp instanceof Date ? formatDateWithLocalOffset(item.timestamp) : item.timestamp;
 	}
-	if (item.context !== undefined) out.context = redactMemorySecrets(item.context);
+	if (item.context !== undefined) out.context = item.context;
 	if (item.metadata !== undefined) out.metadata = item.metadata;
 	if (item.documentId !== undefined) out.document_id = item.documentId;
 	if (item.tags !== undefined) out.tags = item.tags;

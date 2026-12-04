@@ -5,7 +5,7 @@ import { isEnoent, logger, sanitizeText, tryAcquireFileLock, withFileLock } from
 import type { MemoryWriteScope } from "../memory-backend/global-scope";
 import { redactMemorySecrets } from "../memory-backend/redact";
 import { writeFileAtomically } from "../utils/atomic-file";
-import { type HindsightClientApi, HindsightError } from "./client";
+import { type HindsightClientApi, HindsightError, type MemoryItemInput } from "./client";
 
 const QUARANTINE_DIR = "quarantine";
 /** Undelivered events older than this are quarantined, so a destination no session drains anymore cannot keep them forever. */
@@ -488,19 +488,18 @@ export class HindsightOutbox {
 
 	async #send(batch: Pending[]): Promise<SendOutcome> {
 		try {
-			await this.#options.client.retainBatch(
-				this.#options.bankId,
-				batch.map(({ event }) => ({
-					content: event.content,
-					context: event.context,
-					timestamp: new Date(event.timestamp),
-					metadata: { session_id: event.sessionId },
-					tags: event.tags.length > 0 ? event.tags : undefined,
-					documentId: event.documentId ?? event.id,
-					updateMode: "replace",
-				})),
-				{ async: true },
-			);
+			const { client, bankId } = this.#options;
+			const items = batch.map(({ event }): MemoryItemInput => ({
+				content: event.content,
+				context: event.context,
+				timestamp: new Date(event.timestamp),
+				metadata: { session_id: event.sessionId },
+				tags: event.tags.length > 0 ? event.tags : undefined,
+				documentId: event.documentId ?? event.id,
+				updateMode: "replace",
+			}));
+			if (client.sendOutboxBatch) await client.sendOutboxBatch(bankId, items);
+			else await client.retainBatch(bankId, items, { async: true });
 			return "accepted";
 		} catch (error) {
 			if (error instanceof HindsightError && REJECTED_PAYLOAD_STATUSES.has(error.statusCode ?? 0)) return "rejected";
