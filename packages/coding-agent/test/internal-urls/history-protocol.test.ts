@@ -28,12 +28,17 @@ import { cfgCompactionExperimentalContextManagement } from "@oh-my-pi/pi-coding-
 import { resourceText } from "../helpers/resource-text";
 import { journalEntries, readText, sessionJsonl, userMessage } from "../helpers/ucodingagen8";
 
-function registerLive(id = "HubAgent", messages: unknown[] = [], kind: "sub" | "advisor" = "sub") {
+function registerLive(
+	id = "HubAgent",
+	messages: unknown[] = [],
+	kind: "sub" | "advisor" = "sub",
+	streamMessage?: ReturnType<typeof assistant>,
+) {
 	AgentRegistry.global().register({
 		id,
 		displayName: kind === "sub" ? "task" : kind,
 		kind,
-		session: { messages } as unknown as AgentSession,
+		session: { messages, agent: { state: { streamMessage } } } as unknown as AgentSession,
 		status: kind === "sub" ? "idle" : "parked",
 	});
 }
@@ -44,7 +49,11 @@ function registerRoot(sessionFile: string, status: "idle" | "running", artifacts
 		displayName: "main",
 		kind: "main",
 		session: artifactsDir
-			? ({ messages: [], sessionManager: { getArtifactsDir: () => artifactsDir } } as unknown as AgentSession)
+			? ({
+					messages: [],
+					agent: { state: {} },
+					sessionManager: { getArtifactsDir: () => artifactsDir },
+				} as unknown as AgentSession)
 			: null,
 		sessionFile,
 		status,
@@ -212,6 +221,7 @@ describe("history:// protocol", () => {
 			kind: "sub",
 			session: {
 				messages: [userMessage("unsaved worker")],
+				agent: { state: {} },
 				sessionManager: SessionManager.inMemory(tmp.path()),
 			} as unknown as AgentSession,
 			status: "idle",
@@ -240,6 +250,16 @@ describe("history:// protocol", () => {
 		const progress = await InternalUrlRouter.instance().resolve("agent://Worker", context);
 		expect(progress.content).toContain("parked reply");
 		expect(progress.content).not.toContain("foreign live worker");
+	});
+
+	it("history://<id> includes the current streaming reply without appending it to committed messages", async () => {
+		const messages = [userMessage("live question")];
+		registerLive("HubAgent", messages, "sub", assistant([{ type: "text", text: "streaming reply" }]));
+
+		const resource = await InternalUrlRouter.instance().resolve("history://HubAgent");
+
+		expect(resource.content).toContain("assistant: streaming reply");
+		expect(messages).toHaveLength(1);
 	});
 
 	it("history://<id> can select a turn and explicitly include thinking", async () => {
