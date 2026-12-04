@@ -34,7 +34,7 @@ import {
 import { pollFile } from "@oh-my-pi/pi-natives/file-poll";
 import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
 import { JSONC, YAML } from "bun";
-import { configOverlayPaths, readConfigOverlay } from "./config-overlays";
+import { configOverlayPaths, localConfigPath, readConfigOverlay } from "./config-overlays";
 import { invalidate as invalidateCapabilityFsCache } from "../capability/fs";
 import { type Settings as SettingsCapabilityItem, settingsCapability } from "../capability/settings";
 import type { ModelRole } from "../config/model-roles";
@@ -849,6 +849,8 @@ export class Settings {
 	#storage: AgentStorageApi | null = null;
 
 	#configFiles: string[] = [];
+	/** The agent directory's config.local.yml; null for in-memory settings. */
+	#localConfigPath: string | null;
 	/** Global settings from config.yml/config.yaml */
 	#global: RawSettings = {};
 	/** Project settings from .omp/config.yml etc */
@@ -961,6 +963,7 @@ export class Settings {
 		this.#cwd = path.normalize(options.cwd ?? getProjectDir());
 		this.#agentDir = path.normalize(options.agentDir ?? getAgentDir());
 		this.#configPath = options.inMemory ? null : path.join(this.#agentDir, MAIN_CONFIG_FILENAMES[0]);
+		this.#localConfigPath = options.inMemory ? null : localConfigPath(this.#agentDir);
 		this.#configFiles = configOverlayPaths(this.#cwd, options.configFiles);
 		this.#persist = !options.inMemory && options.readOnly !== true;
 		if (!projection) liveSettingsInstances.add(new WeakRef(this));
@@ -1682,6 +1685,7 @@ export class Settings {
 			path.join(projectConfigDir, "config.yml"),
 			path.join(projectConfigDir, "settings.json"),
 			...this.#projectSourcePaths,
+			...(this.#localConfigPath ? [this.#localConfigPath] : []),
 			...this.#configFiles,
 		];
 		return new Set(files.map(file => path.resolve(file)));
@@ -1803,6 +1807,7 @@ export class Settings {
 				: structuredClone(this.#project);
 			if (!this.#persist) cloned.#projectShellPathSource = this.#projectShellPathSource;
 			cloned.#configFiles = [...this.#configFiles];
+			cloned.#localConfigPath = this.#localConfigPath;
 			cloned.#overlayShellPathSource = this.#overlayShellPathSource;
 		}
 		cloned.#global = structuredClone(this.#global);
@@ -1927,7 +1932,7 @@ export class Settings {
 				adopt({
 					layer: "configOverlay",
 					settings: overlay.settings,
-					source: this.#configFiles.join(", "),
+					source: [this.#localConfigPath, ...this.#configFiles].filter(Boolean).join(", "),
 					commit: () => {
 						this.#overlayShellPathSource = overlay.shellPathSource;
 						this.#writableOverlaySources = overlay.writableSources;
@@ -3269,8 +3274,13 @@ export class Settings {
 
 	async #readConfigOverlays(captureLegacyChangelogVersion = true): Promise<ConfigOverlaySource[]> {
 		const sources: ConfigOverlaySource[] = [];
-		for (const filePath of this.#configFiles) {
-			const settings = this.#migrateRawSettings(await readConfigOverlay(filePath), captureLegacyChangelogVersion);
+		const files = this.#configFiles.map(filePath => ({ filePath, optional: false }));
+		if (this.#localConfigPath) files.unshift({ filePath: this.#localConfigPath, optional: true });
+		for (const { filePath, optional } of files) {
+			const settings = this.#migrateRawSettings(
+				await readConfigOverlay(filePath, { optional }),
+				captureLegacyChangelogVersion,
+			);
 			sources.push({ path: filePath, settings });
 		}
 		return sources;
