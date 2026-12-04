@@ -52,9 +52,13 @@ import {
 	type CompactionResult,
 	calculatePromptTokens,
 	collectEntriesForBranchSummary,
+	collectUserMessages,
+	escapeUserMessageTags,
 	generateBranchSummary,
 	getMessageFromEntry,
 	messageEstimateVersion,
+	renderUserMessages,
+	SUMMARY_AUTHORITY,
 } from "@oh-my-pi/pi-agent-core/compaction";
 import type {
 	AnthropicFallbackCreditHandle,
@@ -8545,7 +8549,17 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (!cut) return;
 
 		try {
-			const content = prompt.render(sceneCutTemplate, cut);
+			// Model-written fields cannot imitate the user-message block; the block is copied from the messages this cut discards.
+			const content = prompt.render(sceneCutTemplate, {
+				label: escapeUserMessageTags(cut.label),
+				state: cut.state.map(escapeUserMessageTags),
+				evidence: cut.evidence?.map(escapeUserMessageTags),
+				artifacts: cut.artifacts?.map(escapeUserMessageTags),
+				objective: escapeUserMessageTags(cut.objective),
+				exit: escapeUserMessageTags(cut.exit),
+				userMessages: renderUserMessages(collectUserMessages(this.agent.state.messages)),
+				authority: SUMMARY_AUTHORITY,
+			});
 			const message: CustomMessage<SceneCut> = {
 				role: "custom",
 				customType: SCENE_CUT_MESSAGE_TYPE,

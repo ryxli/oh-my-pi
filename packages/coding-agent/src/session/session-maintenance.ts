@@ -25,6 +25,7 @@ import {
 	canReplayRemoteCompactionFrom,
 	collectAllShakeRegions,
 	COMPACTION_RECOVERY_BAND,
+	collectUserMessages,
 	compact,
 	compactionContextTokens,
 	countResponsesHistoryTokens,
@@ -49,6 +50,7 @@ import {
 	shouldCompact,
 	shouldUseProviderNativeCompaction,
 	stripThinking,
+	upsertUserMessages,
 } from "@oh-my-pi/pi-agent-core/compaction";
 import {
 	DEFAULT_PRUNE_CONFIG,
@@ -533,14 +535,24 @@ function mergeLlmCompactionPreserveData(
 	return stripSnapcompactState(Object.keys(preserveData).length > 0 ? preserveData : undefined);
 }
 
-/** Wrap a handoff document as a compaction summary: append the cumulative file-operations tag and derive entry details. */
+/**
+ * Wrap a handoff document as a compaction summary: append the cumulative file-operations tag and the
+ * verbatim copy of the user messages leaving the context, and derive entry details.
+ */
 function handoffSummaryFromDocument(
 	document: string,
 	preparation: CompactionPreparation,
 ): { summary: string; details: CompactionDetails } {
 	const { readFiles, modifiedFiles } = snapcompact.computeFileLists(preparation.fileOps);
+	const userMessages = collectUserMessages(
+		[...preparation.messagesToSummarize, ...preparation.turnPrefixMessages],
+		preparation.previousSummary,
+	);
 	return {
-		summary: snapcompact.upsertFileOperations(document, readFiles, modifiedFiles, preparation.fileOps.read),
+		summary: upsertUserMessages(
+			snapcompact.upsertFileOperations(document, readFiles, modifiedFiles, preparation.fileOps.read),
+			userMessages,
+		),
 		details: { readFiles, modifiedFiles },
 	};
 }

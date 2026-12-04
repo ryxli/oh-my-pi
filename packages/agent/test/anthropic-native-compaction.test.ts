@@ -8,6 +8,7 @@ import {
 	findAnthropicCompactionCut,
 	getAnthropicCompactionPayload,
 	NativeCompactionError,
+	parseUserMessages,
 	prepareCompaction,
 	remotePreserveReusable,
 	requestAnthropicNativeCompaction,
@@ -91,6 +92,10 @@ const assistantMessage = (model: Model, overrides: Partial<AssistantMessage> = {
 });
 
 const user = (content: string, timestamp = 1): Message => ({ role: "user", content, timestamp });
+
+/** The harness copy of the one user message `makePreparation` summarizes. */
+const COPIED_USER_MESSAGES =
+	'<user-messages>\n<user-message at="1970-01-01T00:00Z">\nlong history\n</user-message>\n</user-messages>';
 
 function makePreparation(overrides: Partial<CompactionPreparation> = {}): CompactionPreparation {
 	return {
@@ -295,9 +300,15 @@ describe("compact() Anthropic native lane", () => {
 		const filesText = "<files>\n# /repo/src/\nhandlers.ts (Read)\n</files>";
 		expect(result.summary).toContain(NATIVE_SUMMARY);
 		expect(result.summary).toContain(filesText);
+		expect(result.summary).toContain(COPIED_USER_MESSAGES);
 		expect(result.shortSummary).toBe("Remote compaction");
 		expect(result.firstKeptEntryId).toBe("kept-1");
-		const signed = { provider: "anthropic", content: NATIVE_SUMMARY, signature: "sig_state_1", filesText };
+		const signed = {
+			provider: "anthropic",
+			content: NATIVE_SUMMARY,
+			signature: "sig_state_1",
+			filesText: `${filesText}\n\n${COPIED_USER_MESSAGES}`,
+		};
 		expect(result.preserveData).toEqual({
 			anthropicCompaction: { ...signed, model: "claude-fable-5", usedTokens: 79_064, exactTail: true },
 		});
@@ -405,11 +416,21 @@ describe("compact() Anthropic native lane", () => {
 		);
 		expect(advanced.firstKeptEntryId).toBe("kept-2");
 		expect(sent()).toEqual(["long history", "same-role tail"]);
+		expect(parseUserMessages(advanced.summary).messages.map(message => message.text)).toEqual([
+			"long history",
+			"same-role tail",
+		]);
+		const replayText = getAnthropicCompactionPayload(advanced.preserveData)?.filesText ?? "";
+		expect(parseUserMessages(replayText)).toEqual(parseUserMessages(advanced.summary));
 
 		const none = await run(
 			makePreparation({ recentMessages: [user("no safe boundary", 2)], recentEntryIds: ["kept-1"] }),
 		);
 		expect(none.firstKeptEntryId).toBe("");
+		expect(parseUserMessages(none.summary).messages.map(message => message.text)).toEqual([
+			"long history",
+			"no safe boundary",
+		]);
 		expect(sent()).toEqual(["long history", "no safe boundary"]);
 	});
 
@@ -444,8 +465,9 @@ describe("compact() Anthropic native lane", () => {
 			appKey: "kept",
 			anthropicCompaction: {
 				provider: "anthropic",
-				content: result.summary,
+				content: "second summary",
 				signature: "sig_2",
+				filesText: COPIED_USER_MESSAGES,
 				exactTail: true,
 				model: "claude-fable-5",
 				usedTokens: 0,
@@ -616,7 +638,7 @@ describe("compact() Anthropic native lane", () => {
 	});
 
 	test("carries a prior snapcompact archive once, inside the previous summary", async () => {
-		const { calls, run } = signedLane(makeModel(), { signature: "sig_archive" });
+		const { calls, run } = signedLane(makeModel(), { content: "after archive", signature: "sig_archive" });
 		const text = "ARCHIVE-SENTINEL-7f3a";
 		const result = await run(
 			makePreparation({
@@ -632,8 +654,9 @@ describe("compact() Anthropic native lane", () => {
 		expect(result.preserveData).toEqual({
 			anthropicCompaction: {
 				provider: "anthropic",
-				content: result.summary,
+				content: "after archive",
 				signature: "sig_archive",
+				filesText: COPIED_USER_MESSAGES,
 				exactTail: true,
 				model: "claude-fable-5",
 				usedTokens: 0,

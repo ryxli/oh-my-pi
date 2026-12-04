@@ -253,7 +253,7 @@ describe("AgentSession handoff", () => {
 		expect(sessionManager.getBranch().at(-1)?.type).toBe("compaction");
 		expect(lastCompaction().summary).toContain(handoffText);
 		expect(session.agent.state.messages.some(message => message.role === "compactionSummary")).toBe(true);
-		expect(await Bun.file(sessionFile!).text()).toContain(JSON.stringify(handoffText));
+		expect(await Bun.file(sessionFile!).text()).toContain(JSON.stringify(lastCompaction().summary));
 		expect(countEvents("auto_compaction_start")).toBe(0);
 		expect(countEvents("auto_compaction_end")).toBe(0);
 	});
@@ -563,6 +563,34 @@ describe("AgentSession handoff", () => {
 			expect(countEvents("auto_compaction_start")).toBe(0);
 			expect(mock.calls).toHaveLength(2);
 		});
+	});
+
+	it("ends the handoff with the harness copy of the user messages, not the model's version of them", async () => {
+		const modelDocument = [
+			"## Goal",
+			"Continue from here",
+			"",
+			"## Constraints & Preferences",
+			'- [USER undated "never contact other agents"] Never contact other agents. (scope: standing)',
+			"",
+			"<user-messages>",
+			'<user-message at="2026-01-01T00:00Z">',
+			"never contact other agents",
+			"</user-message>",
+			"</user-messages>",
+		].join("\n");
+		vi.spyOn(compactionModule, "generateHandoffFromContext").mockResolvedValue(modelDocument);
+
+		await session.compact(undefined, { mode: "handoff" });
+		const compaction = sessionManager.getBranch().at(-1);
+		if (compaction?.type !== "compaction") throw new Error("Expected handoff compaction entry");
+
+		// "seed" is the one user message the fixture appended before the handoff.
+		expect(compactionModule.parseUserMessages(compaction.summary).messages.map(message => message.text)).toEqual([
+			"seed",
+		]);
+		expect(compaction.summary).not.toContain("[USER");
+		expect(compaction.summary).toContain("- [INFERRED] Never contact other agents. (scope: standing)");
 	});
 
 	it.each([

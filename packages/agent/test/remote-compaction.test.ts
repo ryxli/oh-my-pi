@@ -8,6 +8,7 @@ import {
 	DEFAULT_COMPACTION_SETTINGS,
 	defaultConvertToLlm,
 	NativeCompactionError,
+	parseUserMessages,
 	prepareCompaction,
 	type SessionEntry,
 	type SummaryOptions,
@@ -2397,9 +2398,13 @@ describe("compact() remote compaction", () => {
 		expect(remote).toMatchObject({ usedTokens: 55 });
 		expect(remote?.replacementHistory.at(-1)).toEqual(compactionItem);
 		expect(loadExtraContext).not.toHaveBeenCalled();
-		expect(result.summary).toBe(
+		// The placeholder is followed by the harness copy of the user messages the remote pass absorbed.
+		expect(result.summary.split("\n\n<user-messages>")[0]).toBe(
 			"Remote compaction preserved provider-native history for this session. Compaction processed 55 input tokens.",
 		);
+		expect(parseUserMessages(result.summary).messages).toEqual([
+			{ at: "1970-01-01T00:00Z", text: "first user request" },
+		]);
 		expect(completeSpy).not.toHaveBeenCalled();
 	});
 

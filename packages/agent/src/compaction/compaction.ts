@@ -93,6 +93,7 @@ import compactionTurnPrefixPrompt from "./prompts/compaction-turn-prefix.md" wit
 import compactionUpdateSummaryPrompt from "./prompts/compaction-update-summary.md" with { type: "text" };
 import handoffDocumentPrompt from "./prompts/handoff-document.md" with { type: "text" };
 import snapcompactArchiveContextPrompt from "./prompts/snapcompact-archive-context.md" with { type: "text" };
+import { collectUserMessages, stripUserMessages, upsertUserMessages } from "./user-messages";
 
 import {
 	addSummaryFileOps,
@@ -1893,11 +1894,15 @@ export async function compact(
 		lastSummarizedEntryId,
 		isSplitTurn,
 		tokensBefore,
-		previousSummary,
+		previousSummary: previousSummaryWithUserMessages,
 		previousPreserveData,
 		fileOps,
 		settings,
 	} = preparation;
+	// Keep the copied block out of the editable summary text and reattach it below.
+	// Native replay still uses its original signed payload and exact-tail metadata.
+	const previousSummary =
+		previousSummaryWithUserMessages === undefined ? undefined : stripUserMessages(previousSummaryWithUserMessages);
 
 	const reserveTokens = settings.reserveTokens ?? DEFAULT_RESERVE_TOKENS;
 
@@ -2384,6 +2389,7 @@ export async function compact(
 	let nativeSummary: string | undefined;
 	let nativeSignature: string | undefined;
 	let nativeFirstKeptEntryId = firstKeptEntryId;
+	let nativeCutExtension: AgentMessage[] = [];
 	let nativeUsedTokens: number | undefined;
 	let nativeRetainedFiles: AnthropicCompactionFiles[] | undefined;
 	let nativeToolChanges: Record<string, unknown>[] | undefined;
@@ -2496,6 +2502,7 @@ export async function compact(
 			);
 			nativeSummary = remote.content;
 			nativeSignature = remote.signature;
+			nativeCutExtension = allMessages.slice(originalCut, safeCut);
 			nativeToolChanges = remote.toolChanges;
 			nativeUsedTokens = calculatePromptTokens(remote.usage);
 			usedRemoteCompaction = true;
@@ -2596,6 +2603,11 @@ export async function compact(
 	// Compute file lists and append to summary
 	const { readFiles, modifiedFiles } = snapcompact.computeFileLists(fileOps);
 	summary = snapcompact.upsertFileOperations(summary, readFiles, modifiedFiles, fileOps.read);
+	const userMessages = collectUserMessages(
+		[...messagesToSummarize, ...turnPrefixMessages, ...nativeCutExtension],
+		previousSummaryWithUserMessages,
+	);
+	summary = upsertUserMessages(summary, userMessages);
 	if (nativeSummary !== undefined) {
 		// The replayed block (summary and any `tool_changes`) stays
 		// byte-identical to the API's output so it matches its signature. The
@@ -2603,7 +2615,12 @@ export async function compact(
 		// summary message with the block and skips its text, so they would
 		// otherwise be invisible to this provider. Every other provider keeps
 		// reading the entry text.
-		const filesText = snapcompact.upsertFileOperations("", readFiles, modifiedFiles, fileOps.read) || undefined;
+		// The copied user messages ride with the file lists: both are harness text this provider reads beside the block.
+		const filesText =
+			upsertUserMessages(
+				snapcompact.upsertFileOperations("", readFiles, modifiedFiles, fileOps.read),
+				userMessages,
+			) || undefined;
 		preserveData = withAnthropicCompactionPreserveData(preserveData, {
 			provider: model.provider,
 			content: nativeSummary,
