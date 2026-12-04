@@ -29,6 +29,7 @@ import type { AgentSessionEvent } from "../../session/agent-session";
 import type { ExtensionRunner } from "./runner";
 import type {
 	AgentEndEvent,
+	AgentStartEvent,
 	AutoCompactionEndEvent,
 	AutoCompactionStartEvent,
 	AutoRetryEndEvent,
@@ -80,7 +81,7 @@ function cloneMessageNotification(message: AgentMessage): AgentMessage {
 
 /** Extension events `extensionEventFromSessionEvent` maps onto. */
 export type MappedExtensionEvent =
-	| { type: "agent_start" }
+	| AgentStartEvent
 	| AgentEndEvent
 	| TurnStartEvent
 	| TurnEndEvent
@@ -109,23 +110,26 @@ export type MappedExtensionEvent =
  * @param turnIndex Zero-based turn counter the caller owns; `AgentSession`
  *   resets it on `agent_start`, the collab guest's {@link GuestLifecycleEmitter}
  *   does the same for its mirrored stream.
+ * @param runId The loop's ID, captured before notification delivery can be delayed.
  */
 export function extensionEventFromSessionEvent(
 	event: AgentSessionEvent,
 	turnIndex: number,
+	runId: number,
 ): MappedExtensionEvent | null {
 	switch (event.type) {
 		case "agent_start":
-			return { type: "agent_start" };
+			return { type: "agent_start", runId };
 		case "agent_pause":
 			return {
 				type: "agent_end",
+				runId,
 				messages: event.messages,
 				willContinue: true,
 				...(event.awaiting ? { awaitingAsyncWork: true } : {}),
 			};
 		case "agent_end":
-			return { type: "agent_end", messages: event.messages };
+			return { type: "agent_end", runId, messages: event.messages };
 		case "turn_start":
 			return { type: "turn_start", turnIndex, timestamp: Date.now() };
 		case "turn_end":
@@ -253,6 +257,7 @@ export function extensionEventFromSessionEvent(
  */
 export class GuestLifecycleEmitter {
 	#turnIndex = 0;
+	#runId = 0;
 	#chain: Promise<void> = Promise.resolve();
 	/** True between a mirrored (or synthesized) `agent_start` and the stop of that loop. */
 	#active = false;
@@ -264,13 +269,14 @@ export class GuestLifecycleEmitter {
 	emit(runner: ExtensionRunner, event: AgentSessionEvent): void {
 		if (event.type === "agent_start") {
 			this.#turnIndex = 0;
+			this.#runId++;
 			this.#active = true;
 		} else if (event.type === "agent_end" || event.type === "agent_pause") {
 			this.#active = false;
 		}
 		const handlerType = event.type === "agent_pause" ? "agent_end" : event.type;
 		if (handlerType !== "agent_start" && !runner.hasHandlers(handlerType)) return;
-		const mapped = extensionEventFromSessionEvent(event, this.#turnIndex);
+		const mapped = extensionEventFromSessionEvent(event, this.#turnIndex, this.#runId);
 		if (!mapped) return;
 		if (event.type === "turn_end") this.#turnIndex++;
 		this.#chain = this.#chain

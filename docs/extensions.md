@@ -440,6 +440,7 @@ Handlers and tool `execute` receive `ctx` with:
 - `getContextUsage()`
 - `getAsyncJobSnapshot()` returns the current session's read-only async-job snapshot, or `null` when no session owns the context
 - `cancelAsyncJob(id)` cancels a running async job (e.g. a background `task` worker) this session owns, like `/jobs kill <id>`; returns `false` when the session owns no running job by that id. To stop them all, loop over `getAsyncJobSnapshot()?.running`
+- `registerBackgroundJob(label, run)` starts a session-owned job and returns its ID. The callback receives `{ jobId, signal, reportProgress }` and returns a `Promise<string>` with the completion text to deliver to the session. The function is also available to custom tools when the host supports it. Run the work in the foreground if it is absent.
 - `compact(instructionsOrOptions?)`: accepts summary focus text or `CompactOptions`, including one-off `mode: "soft" | "remote" | "snapcompact"`, `onComplete`, `onError`, and `suppressContinuation`
 - `isIdle()`, `hasPendingMessages()`, `abort()`
 - `shutdown()`
@@ -649,7 +650,9 @@ Cancellation stops the host from waiting but cannot stop extension code or undo 
 - `before_provider_request` — receives `{ payload }`; return the replacement payload itself (not `{ payload }`). Handlers chain. Provider transports must invoke `onPayload`; `devin-agent` does not.
 - `after_provider_response` — notification before response-body consumption: `{ status, headers, requestId?, metadata? }`. Provider request/response handlers receive the model used for that request in `ctx.model`.
 - `context` — receives conversation messages and may return `{ messages }`; replacements chain without rewriting persisted history
-- `agent_start` / `agent_end` — agent loop lifecycle notification; `agent_end` remains notification-only.
+- `agent_start` / `agent_end` have matching `runId: number` values so extensions can ignore stale end notifications.
+  IDs increase within an `AgentSession`, including continuations and same-object session changes.
+  `agent_end` remains notification-only.
   For extensions, `agent_end.messages` contains the active session context at the loop's end, not just
   the messages produced by that loop. Earlier messages can appear again in later notifications;
   compaction or branch changes can change which messages remain in that context. Track processed

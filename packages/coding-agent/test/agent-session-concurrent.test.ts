@@ -443,7 +443,9 @@ describe("AgentSession concurrent prompt guard", () => {
 
 		expect(mock.calls).toHaveLength(calls);
 		expect(emitSessionStop).toHaveBeenCalledTimes(stops);
-		expect(extensionRunner.emit).toHaveBeenCalledWith({ type: "agent_end", messages: expect.any(Array) });
+		expect(extensionRunner.emit).toHaveBeenCalledWith(
+			expect.objectContaining({ type: "agent_end", messages: expect.any(Array), runId: expect.any(Number) }),
+		);
 		if (text) expect(mentions(mock.calls[1]?.context.messages, text)).toBe(true);
 	});
 
@@ -578,7 +580,11 @@ describe("AgentSession concurrent prompt guard", () => {
 
 		await s.prompt("First message");
 		await publicAgentEnd.promise;
-		expect(extensionRunner.emit).toHaveBeenCalledWith({ type: "agent_end", messages: expect.any(Array) });
+		expect(extensionRunner.emit).toHaveBeenCalledWith({
+			type: "agent_end",
+			messages: expect.any(Array),
+			runId: expect.any(Number),
+		});
 
 		extensionGate.resolve();
 		await s.waitForIdle();
@@ -663,7 +669,8 @@ describe("AgentSession TTSR resume gate", () => {
 	});
 
 	it("marks extension agent_end willContinue for TTSR abort and not ordinary abort", async () => {
-		const extensionEmits: Array<boolean | undefined> = [];
+		const extensionEmits: Array<{ runId: number; willContinue?: boolean }> = [];
+		const runStarts: number[] = [];
 		const continuationStarted = Promise.withResolvers<void>();
 		const { agent, calls } = scriptedAgent([abortableUnwrap, finish(() => continuationStarted.resolve())]);
 		const settings = Settings.isolated({
@@ -674,8 +681,11 @@ describe("AgentSession TTSR resume gate", () => {
 		});
 		const sessionManager = SessionManager.inMemory();
 		const extensionRunner = await realRunner(sessionManager, pi => {
+			pi.on("agent_start", event => {
+				runStarts.push(event.runId);
+			});
 			pi.on("agent_end", event => {
-				extensionEmits.push(event.willContinue);
+				extensionEmits.push(event);
 			});
 		});
 		const s = start({ agent, sessionManager, settings, ttsrManager: ttsr(testRule), extensionRunner });
@@ -697,10 +707,14 @@ describe("AgentSession TTSR resume gate", () => {
 		await s.waitForIdle();
 
 		expect(calls.count).toBeGreaterThanOrEqual(2);
-		// Intermediate TTSR-abort settle continues; terminal settle after retry does not.
+		// Maintenance delays the first end until the next loop has started.
 		expect(extensionEmits.length).toBeGreaterThanOrEqual(2);
-		expect(extensionEmits[0]).toBe(true);
-		expect(extensionEmits.slice(1).some(Boolean)).toBe(false);
+		const first = extensionEmits.find(event => event.runId === runStarts[0]);
+		const last = extensionEmits.find(event => event.runId === runStarts.at(-1));
+		expect(runStarts[1]).toBeGreaterThan(runStarts[0]!);
+		expect(first?.willContinue).toBe(true);
+		expect(last).toBeDefined();
+		expect(last?.willContinue).toBeFalsy();
 
 		extensionEmits.length = 0;
 		const cancelled = scriptedAgent([
@@ -719,7 +733,7 @@ describe("AgentSession TTSR resume gate", () => {
 		await promptPromise.catch(() => undefined);
 
 		expect(extensionEmits.length).toBeGreaterThanOrEqual(1);
-		expect(extensionEmits.some(Boolean)).toBe(false);
+		expect(extensionEmits.some(event => event.willContinue)).toBe(false);
 	});
 
 	// Placeholders are only minted for tool calls that reached `toolcall_end` before
