@@ -16,6 +16,7 @@ import {
 	memoryBeforeCwdMove,
 	rebindMemoryBackendForCwd,
 } from "@oh-my-pi/pi-coding-agent/hindsight/backend";
+import { HindsightApi } from "@oh-my-pi/pi-coding-agent/hindsight/client";
 import { cfgHindsightApiUrl, cfgHindsightMentalModelsEnabled } from "@oh-my-pi/pi-coding-agent/hindsight/settings";
 import { cfgMemoryBackend } from "@oh-my-pi/pi-coding-agent/memory-backend/settings";
 import { MEMORY_BACKEND_TOOL_NAMES } from "@oh-my-pi/pi-coding-agent/memory-backend/tool-names";
@@ -29,8 +30,10 @@ import type { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { executeAcpBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins";
 import type { SlashCommandRuntime } from "@oh-my-pi/pi-coding-agent/slash-commands/types";
+import { TASK_SUBAGENT_LIFECYCLE_CHANNEL } from "@oh-my-pi/pi-coding-agent/task/session-observer-registry";
 import { tinyModelClient } from "@oh-my-pi/pi-coding-agent/tiny/title-client";
 import { BUILTIN_TOOLS, type ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { resetMemoryForTests } from "@oh-my-pi/pi-mnemopi";
 import { getProjectAgentDir, getProjectDir, setProjectDir, TempDir } from "@oh-my-pi/pi-utils";
 import { shortenPath } from "../src/utils/render-utils";
@@ -124,7 +127,10 @@ describe("AgentSession memory backend lifecycle", () => {
 		tempDir.removeSync();
 	});
 
-	function createSession(createMemoryTools: () => Promise<AgentTool[]> = async () => []): AgentSession {
+	function createSession(
+		createMemoryTools: () => Promise<AgentTool[]> = async () => [],
+		subagentEventBus?: EventBus,
+	): AgentSession {
 		const model = buildModel({
 			id: "mock",
 			name: "mock",
@@ -152,6 +158,7 @@ describe("AgentSession memory backend lifecycle", () => {
 			memoryAgentDir: tempDir.path(),
 			memoryTaskDepth: 0,
 			createMemoryTools,
+			memorySubagentEventBus: subagentEventBus,
 			toolRegistry: new Map([[read.name, read]]),
 			builtInToolNames: [read.name],
 			rebuildSystemPrompt: async toolNames => ({
@@ -727,6 +734,32 @@ describe("AgentSession memory backend lifecycle", () => {
 		releaseFirst.resolve();
 		await Promise.all([first, second]);
 		expect({ calls, maxRunning }).toEqual({ calls: 2, maxRunning: 1 });
+	});
+
+	it("retains subagent reports from a backend started by a live apply", async () => {
+		cfgMemoryBackend.override(settings, "hindsight");
+		cfgHindsightApiUrl.override(settings, HINDSIGHT.apiUrl);
+		cfgHindsightMentalModelsEnabled.override(settings, false);
+		vi.spyOn(HindsightApi.prototype, "createBank").mockResolvedValue({});
+		const retained = Promise.withResolvers<string>();
+		vi.spyOn(HindsightApi.prototype, "retain").mockImplementation(async (_bankId, content) => {
+			retained.resolve(content);
+			return {};
+		});
+		const subagentEventBus = new EventBus();
+		const current = createSession(async () => [], subagentEventBus);
+		await current.applyMemoryBackend();
+		const outputPath = path.join(tempDir.path(), "Scout.md");
+		await Bun.write(outputPath, "Scout findings");
+		subagentEventBus.emit(TASK_SUBAGENT_LIFECYCLE_CHANNEL, {
+			id: "Scout",
+			agent: "scout",
+			status: "completed",
+			outputPath,
+			settledAt: Date.now(),
+			index: 0,
+		});
+		expect(await retained.promise).toContain("Scout findings");
 	});
 
 	// A hook-triggered retry may find teardown already done; that no-op must preserve the failure.
