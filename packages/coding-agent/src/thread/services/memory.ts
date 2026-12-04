@@ -35,6 +35,7 @@ import { RemoteHindsightClient, RemoteHindsightSessionState, RemoteMnemopiSessio
 const serveHindsightClient: RpcServe<HindsightApi, HindsightClientProtocol> = {
 	retain: (client, bankId, content, options) => client.retain(bankId, content, options),
 	retainBatch: (client, bankId, items, options) => client.retainBatch(bankId, items, options),
+	sendOutboxBatch: (client, bankId, items) => client.sendOutboxBatch(bankId, items),
 	recall: (client, bankId, query, options) => client.recall(bankId, query, options),
 	reflect: (client, bankId, query, options) => client.reflect(bankId, query, options),
 	createBank: (client, bankId, options) => client.createBank(bankId, options),

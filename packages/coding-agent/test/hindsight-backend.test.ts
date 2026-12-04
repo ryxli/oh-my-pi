@@ -136,7 +136,7 @@ const stubRecall = (...texts: string[]) =>
 	vi
 		.spyOn(HindsightApi.prototype, "recall")
 		.mockResolvedValue({ results: texts.map((text, i) => ({ id: String(i), text })) } as never);
-const stubRetainBatch = () => vi.spyOn(HindsightApi.prototype, "retainBatch").mockResolvedValue({} as never);
+const stubRetainBatch = () => vi.spyOn(HindsightApi.prototype, "sendOutboxBatch").mockResolvedValue({} as never);
 
 async function retainAndFlush(session: HasState, content: string): Promise<void> {
 	await state(session).enqueueRetain(`call-${content}`, [{ content }]);

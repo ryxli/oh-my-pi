@@ -133,7 +133,7 @@ function registerState(opts: RegisterStateOptions = {}): HindsightSessionState {
 /** Mocks bank creation and batch retention; `requests()` lists each call's `{ content, tags }` items. */
 function spyRetainBatch() {
 	vi.spyOn(HindsightApi.prototype, "createBank").mockResolvedValue({} as never);
-	const spy = vi.spyOn(HindsightApi.prototype, "retainBatch").mockResolvedValue({} as never);
+	const spy = vi.spyOn(HindsightApi.prototype, "sendOutboxBatch").mockResolvedValue({} as never);
 	const requests = () => spy.mock.calls.map(([, items]) => items.map(({ content, tags }) => ({ content, tags })));
 	return { spy, requests };
 }
@@ -286,7 +286,7 @@ describe("memory tool factories", () => {
 });
 
 describe("Hindsight memory tools", () => {
-	it("persists a multi-item call to the outbox without the API, then flushes it as one retainBatch", async () => {
+	it("persists a multi-item call to the outbox without the API, then flushes it as one batch", async () => {
 		const { spy } = spyRetainBatch();
 		const retainSpy = vi.spyOn(HindsightApi.prototype, "retain").mockResolvedValue({} as never);
 		const state = registerState({ retainTags: ["project:pi"] });
@@ -304,14 +304,10 @@ describe("Hindsight memory tools", () => {
 
 		expect(spy).toHaveBeenCalledTimes(1);
 		const metadata = { session_id: TEST_SESSION_ID };
-		expect(spy).toHaveBeenCalledWith(
-			"test-bank",
-			[
-				expect.objectContaining({ content: "fact one", metadata, tags: ["project:pi"] }),
-				expect.objectContaining({ content: "fact two", context: "user override", metadata, tags: ["project:pi"] }),
-			],
-			expect.objectContaining({ async: true }),
-		);
+		expect(spy).toHaveBeenCalledWith("test-bank", [
+			expect.objectContaining({ content: "fact one", metadata, tags: ["project:pi"] }),
+			expect.objectContaining({ content: "fact two", context: "user override", metadata, tags: ["project:pi"] }),
+		]);
 		expect(await outboxEvents()).toEqual([]);
 	});
 

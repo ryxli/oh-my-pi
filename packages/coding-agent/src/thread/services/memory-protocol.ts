@@ -61,6 +61,7 @@ export const MNEMOPI_SESSION_STATE_KIND = "mnemopi-session-state";
 export type HindsightClientProtocol = {
 	retain: RpcMethod<[bankId: string, content: string, options?: RetainOptions], RetainResponse>;
 	retainBatch: RpcMethod<[bankId: string, items: MemoryItemInput[], options?: RetainBatchOptions], RetainResponse>;
+	sendOutboxBatch: RpcMethod<[bankId: string, items: MemoryItemInput[]], RetainResponse>;
 	recall: RpcMethod<[bankId: string, query: string, options?: RecallOptions], RecallResponse>;
 	reflect: RpcMethod<[bankId: string, query: string, options?: ReflectOptions], ReflectResponse>;
 	createBank: RpcMethod<[bankId: string, options?: CreateBankOptions], BankProfileResponse>;

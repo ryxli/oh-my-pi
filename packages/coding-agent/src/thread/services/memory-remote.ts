@@ -19,6 +19,7 @@ export class RemoteHindsightClient
 	extends remoteClass<HindsightClientProtocol>()({
 		retain: "call",
 		retainBatch: "call",
+		sendOutboxBatch: "call",
 		recall: "call",
 		reflect: "call",
 		createBank: "call",
