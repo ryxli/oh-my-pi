@@ -1,5 +1,5 @@
 /**
- * `--config` / `PI_CONFIG_FILES` overlay files, located and read without the settings registry so the
+ * Machine-local, `--config`, and `PI_CONFIG_FILES` overlay files, located and read without the settings registry so the
  * CLI can check them before its first frame (`overlaysKeepPrepaint` in `modes/startup-composer.ts`);
  * `Settings` migrates and merges them into its overlay layer.
  */
@@ -9,7 +9,12 @@ import { expandTilde } from "@oh-my-pi/pi-utils/path";
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards";
 import { YAML } from "bun";
 
-/** Overlay files in merge order: `PI_CONFIG_FILES` entries, then `files` (the `--config` values), resolved against `cwd`. */
+/** Optional machine-local overlay beside the active profile's config.yml. */
+export function localConfigPath(agentDir: string): string {
+	return path.join(agentDir, "config.local.yml");
+}
+
+/** Explicit overlay files in merge order: `PI_CONFIG_FILES` entries, then `files` (the `--config` values), resolved against `cwd`. */
 export function configOverlayPaths(cwd: string, files: readonly string[] = []): string[] {
 	const env = process.env.PI_CONFIG_FILES?.split(path.delimiter).filter(Boolean) ?? [];
 	return [...env, ...files].map(file => path.resolve(cwd, expandTilde(file)));
@@ -18,14 +23,18 @@ export function configOverlayPaths(cwd: string, files: readonly string[] = []): 
 /**
  * The settings mapping in one overlay file; an empty file is `{}`.
  *
- * @throws Error when the file is missing or unreadable, is not YAML, or holds no mapping: an explicit
+ * @throws Error when a required file is missing, a file is unreadable, is not YAML, or holds no mapping: an explicit
  * overlay never falls back to the persistent settings silently.
  */
-export async function readConfigOverlay(filePath: string): Promise<Record<string, unknown>> {
+export async function readConfigOverlay(
+	filePath: string,
+	{ optional = false }: { optional?: boolean } = {},
+): Promise<Record<string, unknown>> {
 	let content: string;
 	try {
 		content = await Bun.file(filePath).text();
 	} catch (error) {
+		if (optional && isEnoent(error)) return {};
 		throw new Error(
 			isEnoent(error)
 				? `Config overlay not found: ${filePath}`

@@ -368,6 +368,47 @@ describe("Settings", () => {
 	};
 	const silenceWarnings = () => vi.spyOn(logger, "warn").mockImplementation(() => {});
 
+	describe("machine-local config", () => {
+		it("layers config.local.yml over config.yml and never writes its values into config.yml", async () => {
+			await writeSettings({ theme: { dark: "anthracite" } });
+			await Bun.write(path.join(agentDir, "config.local.yml"), YAML.stringify({ theme: { dark: "titanium" } }));
+
+			const settings = await Settings.init({ cwd: projectDir, agentDir });
+			expect(cfgThemeDark.get(settings)).toBe("titanium");
+			expect(settings.getProvenance(cfgThemeDark)).toBe("overlay");
+
+			cfgSetupVersion.set(settings, 2);
+			await settings.flush();
+
+			expect(await readSettings()).toEqual({ theme: { dark: "anthracite" }, setupVersion: 2 });
+		});
+
+		it("reloads a new or removed local overlay and gives explicit overlays precedence", async () => {
+			const local = path.join(agentDir, "config.local.yml");
+			const env = tempDir.join("env.yml");
+			const cli = tempDir.join("cli.yml");
+			await writeSettings({ task: { maxConcurrency: 1 } });
+			await writeYaml(projectConfigPath(), { task: { maxConcurrency: 2 } });
+			const settings = await init();
+			expect(cfgTaskMaxConcurrency.get(settings)).toBe(2);
+
+			await writeYaml(local, { task: { maxConcurrency: 3 } });
+			await settings.reloadFromDisk();
+			expect(cfgTaskMaxConcurrency.get(settings)).toBe(3);
+			await writeYaml(env, { task: { maxConcurrency: 4 } });
+			await writeYaml(cli, { task: { maxConcurrency: 5 } });
+			process.env.PI_CONFIG_FILES = env;
+			const envSettings = await Settings.loadReadOnly({ cwd: projectDir, agentDir });
+			const cliSettings = await Settings.loadReadOnly({ cwd: projectDir, agentDir, configFiles: [cli] });
+			expect(cfgTaskMaxConcurrency.get(envSettings)).toBe(4);
+			expect(cfgTaskMaxConcurrency.get(cliSettings)).toBe(5);
+
+			await fsp.rm(local);
+			await settings.reloadFromDisk();
+			expect(cfgTaskMaxConcurrency.get(settings)).toBe(2);
+		});
+	});
+
 	describe("main config file selection", () => {
 		it("loads, updates, and clones onto an existing config.yaml without creating config.yml", async () => {
 			const yamlConfigPath = path.join(agentDir, "config.yaml");
