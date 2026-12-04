@@ -319,6 +319,7 @@ function summaryLines(pen: Pen, view: HubAgentsView, width: number): string[] {
 		theme.fg("dim", `${formatNumber(metrics.requests)} req`),
 		theme.fg("dim", `${formatNumber(metrics.tools)} tools`),
 		theme.fg("dim", `${formatNumber(metrics.tokens)} tok`),
+		...(metrics.cacheReadTokens ? [theme.fg("dim", `${formatNumber(metrics.cacheReadTokens)} cached`)] : []),
 		theme.fg("dim", `${metrics.activeDurationAgents}/${metrics.reportedAgents} timed`),
 		theme.fg("dim", `${metrics.reportedAgents}/${view.entries.length} measured`),
 	].join(dimSep);

@@ -113,7 +113,9 @@ function usageTokens(usage: Record<string, unknown>): number {
 }
 
 interface AssistantMetrics {
+	inherited: boolean;
 	tokens: number;
+	cacheReadTokens: number;
 	tools: number;
 	cost: number;
 	contextTokens?: number;
@@ -126,14 +128,16 @@ interface AssistantMetrics {
 	served: boolean;
 }
 
-function assistantMetrics(message: Record<string, unknown>): AssistantMetrics {
+function assistantMetrics(message: Record<string, unknown>, inherited: boolean): AssistantMetrics {
 	const usage = recordOf(message.usage) ?? {};
 	const cost = recordOf(usage.cost);
 	const content = Array.isArray(message.content) ? message.content : [];
 	const provider = typeof message.provider === "string" ? message.provider : undefined;
 	const model = typeof message.model === "string" ? message.model : undefined;
 	return {
+		inherited,
 		tokens: usageTokens(usage),
+		cacheReadTokens: finiteNumber(usage.cacheRead),
 		tools: content.filter(part => recordOf(part)?.type === "toolCall").length,
 		cost: finiteNumber(cost?.total),
 		contextTokens: usageContextTokens(usage) || undefined,
@@ -173,13 +177,21 @@ async function readPersistedAgentHistory(
 	let leafTimestamp: number | undefined;
 	let directCost = 0;
 	const directAiu: AiuTotals = { nano: 0, unknownCalls: 0 };
-	// Direct cost and credits mirror lifetime SessionManager usage; legacy metrics below stay leaf-scoped.
+	// Direct cost and credits count owned calls over the file; legacy metrics stay leaf-scoped.
+	// Copied entries supply branch topology, serving model and occupied context, but no usage.
+	let inheritedEntries = 0;
+	let entryOrdinal = 0;
 	try {
 		await visitEntriesFromFileStream(
 			transcript.sessionFile,
 			entry => {
 				const record = recordOf(entry);
 				if (!record) return;
+				if (record.type === "session") {
+					inheritedEntries = Math.max(0, Math.trunc(finiteNumber(record.inheritedEntries)));
+					return;
+				}
+				const isInherited = ++entryOrdinal <= inheritedEntries;
 				const id = typeof record.id === "string" ? record.id : undefined;
 				if (!id) return;
 				const parentId = typeof record.parentId === "string" ? record.parentId : undefined;
@@ -198,6 +210,7 @@ async function readPersistedAgentHistory(
 				const parsedTimestamp = timestampOf(record.timestamp);
 				if (parsedTimestamp !== undefined) leafTimestamp = parsedTimestamp;
 				if (record.type === "model_usage") {
+					if (isInherited) return;
 					const usage = recordOf(record.usage);
 					const cost = recordOf(usage?.cost);
 					directCost += finiteNumber(cost?.total);
@@ -215,8 +228,9 @@ async function readPersistedAgentHistory(
 				if (record.type !== "message") return;
 				const message = recordOf(record.message);
 				if (message?.role === "assistant") {
-					const assistant = assistantMetrics(message);
+					const assistant = assistantMetrics(message, isInherited);
 					assistantById.set(id, assistant);
+					if (isInherited) return;
 					directCost += assistant.cost;
 					addCallAiu(directAiu, callAiu(message));
 				}
@@ -245,6 +259,7 @@ async function readPersistedAgentHistory(
 	if (leafId !== undefined && !parents.has(leafId)) leafId = selfSelectedLeafId;
 	const metrics: AgentMetricsSummary = {
 		tokens: 0,
+		cacheReadTokens: 0,
 		requests: 0,
 		tools: 0,
 		cost: 0,
@@ -290,11 +305,13 @@ async function readPersistedAgentHistory(
 		if (servedModel === undefined && assistant.served && assistant.resolvedModel) {
 			servedModel = assistant.resolvedModel;
 		}
+		contextTokens ??= assistant.contextTokens;
+		if (assistant.inherited) continue;
 		metrics.requests++;
 		metrics.tokens += assistant.tokens;
+		metrics.cacheReadTokens = (metrics.cacheReadTokens ?? 0) + assistant.cacheReadTokens;
 		metrics.tools += assistant.tools;
 		metrics.cost += assistant.cost;
-		contextTokens ??= assistant.contextTokens;
 	}
 	// No transition described the serving model (pre-`model_change` transcript, or
 	// the spawn record was pruned) — the message's own model still beats a
@@ -308,7 +325,7 @@ async function readPersistedAgentHistory(
 	return {
 		directCost,
 		directAiu,
-		...(metrics.requests > 0 ? { metrics } : {}),
+		...(metrics.requests > 0 || contextTokens !== undefined ? { metrics } : {}),
 		...(resolvedModel ? { resolvedModel, resolvedModelIsFallback } : {}),
 		...(modelRole ? { modelRole } : {}),
 	};
