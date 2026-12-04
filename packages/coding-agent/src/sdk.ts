@@ -1555,11 +1555,12 @@ export function customToolToDefinition(tool: CustomTool, sourcePath?: string): T
 		onSession: tool.onSession ? (event, ctx) => tool.onSession?.(event, createCustomToolContext(ctx)) : undefined,
 		renderCall: tool.renderCall,
 		renderResult: tool.renderResult
-			? (result, options, theme) =>
+			? (result, options, theme, args) =>
 					tool.renderResult?.(
 						result,
 						{ expanded: options.expanded, isPartial: options.isPartial, spinnerFrame: options.spinnerFrame },
 						theme,
+						args,
 					)
 			: undefined,
 		[TOOL_DEFINITION_MARKER]: true,
