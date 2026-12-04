@@ -29,6 +29,7 @@ import {
 	extractFileOpsFromMessage,
 	incompleteOutputError,
 	SUMMARIZATION_SYSTEM_PROMPT,
+	SUMMARY_PROVENANCE_CONTEXT,
 	serializeConversationForSummary,
 	toolResultSummaryText,
 } from "./utils";
@@ -292,7 +293,7 @@ export function prepareBranchEntries(
 
 const BRANCH_SUMMARY_PREAMBLE = prompt.render(branchSummaryPreamble);
 
-const BRANCH_SUMMARY_PROMPT = prompt.render(branchSummaryPrompt);
+const BRANCH_SUMMARY_PROMPT = prompt.render(branchSummaryPrompt, SUMMARY_PROVENANCE_CONTEXT);
 
 /**
  * Generate a summary of abandoned branch entries.

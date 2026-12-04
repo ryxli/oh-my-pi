@@ -5,5 +5,7 @@ Context replaced. The <handoff> below is a handoff document a prior instance of 
 MUST build on prior work; NEVER duplicate prior work.
 
 <handoff>
-{{summary}}
+{{ summary }}
 </handoff>
+
+{{ authority }}

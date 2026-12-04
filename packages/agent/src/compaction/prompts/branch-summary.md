@@ -7,7 +7,7 @@ You MUST use EXACT format:
 [What is the user trying to accomplish in this branch?]
 
 ## Constraints & Preferences
-- [Constraints, preferences, requirements mentioned]
+- [USER <date> "<quote>"] [Constraint or preference] (scope: this task | this session | standing)
 - [(none) if none mentioned]
 
 ## Progress
@@ -26,5 +26,7 @@ You MUST use EXACT format:
 
 ## Next Steps
 1. [What should happen next to continue]
+
+{{ provenance }}
 
 Sections MUST be kept concise. You MUST preserve exact file paths, function names, error messages.

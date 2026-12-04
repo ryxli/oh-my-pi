@@ -12,6 +12,10 @@ import type { SessionEntry } from "./entries";
 import branchSummaryContextPrompt from "./prompts/branch-summary-context.md" with { type: "text" };
 import compactionSummaryContextPrompt from "./prompts/compaction-summary-context.md" with { type: "text" };
 import handoffSummaryContextPrompt from "./prompts/handoff-summary-context.md" with { type: "text" };
+import summaryAuthorityPrompt from "./prompts/summary-authority.md" with { type: "text" };
+
+/** What the resumed agent may treat as the user's words, and what is only a model's earlier note. */
+export const SUMMARY_AUTHORITY = prompt.render(summaryAuthorityPrompt);
 
 export interface CustomMessage<T = unknown> {
 	role: "custom";
@@ -109,11 +113,11 @@ function getPrunedToolResultContent(message: ToolResultMessage): (TextContent | 
 }
 
 export function renderBranchSummaryContext(summary: string): string {
-	return prompt.render(branchSummaryContextPrompt, { summary });
+	return prompt.render(branchSummaryContextPrompt, { summary, authority: SUMMARY_AUTHORITY });
 }
 
 export function renderCompactionSummaryContext(summary: string): string {
-	return prompt.render(compactionSummaryContextPrompt, { summary });
+	return prompt.render(compactionSummaryContextPrompt, { summary, authority: SUMMARY_AUTHORITY });
 }
 /**
  * Wrap a handoff document for injection into the successor context. Unlike the
@@ -123,7 +127,7 @@ export function renderCompactionSummaryContext(summary: string): string {
  * instructions (or tries to write the handoff again).
  */
 export function renderHandoffSummaryContext(summary: string): string {
-	return prompt.render(handoffSummaryContextPrompt, { summary });
+	return prompt.render(handoffSummaryContextPrompt, { summary, authority: SUMMARY_AUTHORITY });
 }
 
 export function createBranchSummaryMessage(summary: string, fromId: string, timestamp: string): BranchSummaryMessage {
