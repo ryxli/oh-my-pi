@@ -43,6 +43,7 @@ import {
 	convertToLlm,
 	isUserInterruptAbort,
 	shouldRenderAbortReason,
+	USER_INTERRUPT_LABEL,
 } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
@@ -388,6 +389,94 @@ describe("AgentSession concurrent prompt guard", () => {
 				.messages.filter(message => message.role === "custom" && message.customType === "scene-cut-message"),
 		).toHaveLength(1);
 		expect(capsuleEvents).toEqual(["message_start", "message_end"]);
+	});
+
+	it("discards a staged scene cut when the user interrupts before application", async () => {
+		const model = getBundledModel("anthropic", "claude-sonnet-4-5")!;
+		const mock = createMockModel({ handler: () => ({ content: ["Done"] }) });
+		const agent = new Agent({
+			getApiKey: () => "test-key",
+			initialState: { model, systemPrompt: ["Test"], tools: [] },
+			streamFn: mock.stream,
+			convertToLlm,
+		});
+		const scene = start({
+			agent,
+			sessionManager: SessionManager.inMemory(tempDir),
+		});
+		let interrupted: Promise<void> | undefined;
+		const applied: string[] = [];
+		scene.subscribe(event => {
+			if (event.type === "scene_cut_applied") applied.push(event.continuation);
+			// The public run ends only after all continuations. Intercept the stopped
+			// loop's pause, before the staged scene can replace the current context.
+			if (event.type === "agent_pause" && !interrupted) {
+				expect(event.yielded).toBe(false);
+				expect(event.awaiting).toBe(false);
+				interrupted = scene.abort({ reason: USER_INTERRUPT_LABEL });
+			}
+		});
+		scene.stageSceneCut({
+			label: "Cancelled scene",
+			state: ["Done"],
+			objective: "Do not resume",
+			exit: "Done",
+			continue: true,
+		});
+		await scene.prompt("Original task");
+		expect(interrupted).toBeDefined();
+		await interrupted;
+		await scene.waitForIdle();
+		expect(mock.calls).toHaveLength(1);
+		expect(applied).toEqual([]);
+		expect(JSON.stringify(scene.messages)).not.toContain("Cancelled scene");
+		await scene.prompt("New user task");
+		expect(mock.calls).toHaveLength(2);
+		expect(JSON.stringify(mock.calls[1].context.messages)).not.toContain("Cancelled scene");
+		expect(applied).toEqual([]);
+	});
+
+	it("drops a staged scene cut when a new session is queued ahead of it", async () => {
+		const model = getBundledModel("anthropic", "claude-sonnet-4-5")!;
+		const mock = createMockModel({ handler: () => ({ content: ["Done"] }) });
+		const agent = new Agent({
+			getApiKey: () => "test-key",
+			initialState: { model, systemPrompt: ["Test"], tools: [] },
+			streamFn: mock.stream,
+			convertToLlm,
+		});
+		const scene = start({
+			agent,
+			sessionManager: SessionManager.inMemory(tempDir),
+		});
+		let switched: Promise<boolean> | undefined;
+		const applied: string[] = [];
+		scene.subscribe(event => {
+			if (event.type === "scene_cut_applied") applied.push(event.continuation);
+			if (event.type === "agent_pause" && !switched) {
+				expect(event.yielded).toBe(false);
+				expect(event.awaiting).toBe(false);
+				switched = scene.newSession();
+			}
+		});
+		scene.stageSceneCut({
+			label: "Outgoing scene",
+			state: ["Done"],
+			objective: "Belongs to the outgoing session",
+			exit: "Done",
+			continue: true,
+		});
+		await scene.prompt("Original task");
+		expect(switched).toBeDefined();
+		expect(await switched).toBe(true);
+		await scene.waitForIdle();
+		expect(mock.calls).toHaveLength(1);
+		expect(applied).toEqual([]);
+		expect(JSON.stringify(scene.messages)).not.toContain("Belongs to the outgoing session");
+		await scene.prompt("New session task");
+		expect(mock.calls).toHaveLength(2);
+		expect(JSON.stringify(mock.calls[1].context.messages)).not.toContain("Belongs to the outgoing session");
+		expect(applied).toEqual([]);
 	});
 
 	it.each(["abort", "dispose", "steer"] as const)(
