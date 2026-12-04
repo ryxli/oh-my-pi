@@ -125,7 +125,8 @@ export type AgentSessionEvent =
 	// leads its list until the transcript records it; `liveSteered` counts the
 	// leading `steering` entries among it, which `remove_queued_message` cannot
 	// reach.
-	| { type: "queue_update"; steering: string[]; followUp: string[]; liveSteered: number };
+	| { type: "queue_update"; steering: string[]; followUp: string[]; liveSteered: number }
+	| { type: "scene_cut_applied"; continuation: "continue" | "wait" | "limit" };
 
 /**
  * What can still resume a session's run without user input once its model loop
