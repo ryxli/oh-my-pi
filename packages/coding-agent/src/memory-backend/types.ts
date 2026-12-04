@@ -13,6 +13,7 @@ import type { HindsightSessionStateApi } from "../hindsight/state";
 import type { MnemopiSessionStateApi } from "../mnemopi/state";
 import type { AgentSession } from "../session/agent-session";
 import type { SessionManager } from "../session/session-manager";
+import type { EventBus } from "../utils/event-bus";
 
 export type MemoryBackendId = "off" | "local" | "hindsight" | "mnemopi" | "sharpshooter";
 
@@ -89,6 +90,8 @@ export interface MemoryBackendStartOptions {
 	modelRegistry: ModelRegistry;
 	agentDir: string;
 	taskDepth: number;
+	/** Root-scoped subagent lifecycle bus, shared by every depth in the session tree. */
+	subagentEventBus?: EventBus;
 	parentHindsightSessionState?: HindsightSessionStateApi;
 	parentMnemopiSessionState?: MnemopiSessionStateApi;
 }

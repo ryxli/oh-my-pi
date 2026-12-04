@@ -60,6 +60,7 @@ import type { SettingsGatedToolDelta, SystemPromptRebuilder } from "./session-to
 import type { AdvisorToolFactory } from "./session-advisors";
 import type { CostGateApi } from "./cost-gate";
 import type { SessionManager } from "./session-manager";
+import type { EventBus } from "../utils/event-bus";
 
 /** Maximum time the interactive shutdown path waits for memory-backend writes (Mnemopi consolidation, Hindsight's last retain). */
 export const SHUTDOWN_CONSOLIDATE_BUDGET_MS = 1_500;
@@ -317,6 +318,8 @@ export interface AgentSessionConfig {
 	memoryAgentDir?: string;
 	/** Recursion depth used to suppress live backend replacement in subagents. */
 	memoryTaskDepth?: number;
+	/** Root-scoped subagent lifecycle bus handed to every memory backend start. */
+	memorySubagentEventBus?: EventBus;
 	/** Creates built-in memory tools for the current backend. */
 	createMemoryTools?: () => Promise<AgentTool[]>;
 	/** Creates the private `think` scratchpad tool for runtime setting changes. */

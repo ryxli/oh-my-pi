@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
 import { ASYNC_JOB_MANAGER_SHUTDOWN_REASON, AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { HindsightApi } from "@oh-my-pi/pi-coding-agent/hindsight/client";
+import { loadHindsightConfig } from "@oh-my-pi/pi-coding-agent/hindsight/config";
+import { HindsightSessionState } from "@oh-my-pi/pi-coding-agent/hindsight/state";
 import { IrcBus } from "@oh-my-pi/pi-coding-agent/irc/bus";
 import type { IrcMessage } from "@oh-my-pi/pi-coding-agent/irc/irc-types";
 import { RpcSubagentRegistry } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-subagents";
@@ -21,7 +24,7 @@ import {
 	runSubprocess,
 } from "@oh-my-pi/pi-coding-agent/task/executor";
 import { cfgTaskAgentSoftRequestBudget } from "@oh-my-pi/pi-coding-agent/task/settings";
-import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
+import type { AgentDefinition, SubagentLifecyclePayload } from "@oh-my-pi/pi-coding-agent/task/types";
 import { TASK_SUBAGENT_LIFECYCLE_CHANNEL } from "@oh-my-pi/pi-coding-agent/task/types";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { TempDir } from "@oh-my-pi/pi-utils";
@@ -457,24 +460,51 @@ describe("runSubprocess soft request budget", () => {
 		expect(lifecycleIds).toContain(`${id}.Grandkid`);
 	});
 
-	it("an aliased observability bus does not duplicate lifecycle frames", async () => {
+	it("an aliased observability bus retains a published report exactly once on the root", async () => {
 		const id = "AliasScout";
 		// An SDK caller wiring the same EventBus into both slots must not see every frame twice.
 		const sharedBus = new EventBus();
-		const settled: string[] = [];
-		const terminal = Promise.withResolvers<void>();
+		const retained = Promise.withResolvers<void>();
+		const retainSpy = vi.spyOn(HindsightApi.prototype, "retain").mockImplementation(async () => {
+			retained.resolve();
+			return {};
+		});
+		const state = new HindsightSessionState({
+			sessionId: "root-session",
+			client: new HindsightApi({ baseUrl: "http://hindsight.local" }),
+			bankId: "reports",
+			config: loadHindsightConfig(Settings.isolated({ "hindsight.apiUrl": "http://hindsight.local" })),
+			session: { subscribe: () => () => {} } as never,
+			subagentEventBus: sharedBus,
+			banksSet: new Set(["reports"]),
+		});
+		state.attachSessionListeners();
+		const settledFrames: SubagentLifecyclePayload[] = [];
 		sharedBus.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, frame => {
-			const payload = frame as { id?: string; status?: string };
-			if (payload.id !== id || payload.status === "started") return;
-			settled.push(payload.status ?? "");
-			terminal.resolve();
+			const payload = frame as SubagentLifecyclePayload;
+			if (payload.id === id && payload.status !== "started") settledFrames.push(payload);
 		});
 		const fake = scoutSession((handle, index) => index === 1 && handle.say(assistantText("settling")));
 
-		await runScout(id, fake, { eventBus: sharedBus, subagentEventBus: sharedBus });
-		await terminal.promise;
+		const startedAt = Date.now();
+		const result = await runScout(id, fake, { eventBus: sharedBus, subagentEventBus: sharedBus });
+		await retained.promise;
 
-		expect(settled).toEqual(["completed"]);
+		expect(settledFrames.map(frame => frame.status)).toEqual(["completed"]);
+		expect(settledFrames[0]?.outputPath).toBe(result.outputPath);
+		expect(settledFrames[0]?.settledAt).toBeGreaterThanOrEqual(startedAt);
+		expect(settledFrames[0]?.settledAt).toBeLessThanOrEqual(Date.now());
+		expect(retainSpy).toHaveBeenCalledTimes(1);
+		expect(retainSpy.mock.calls[0]?.[1]).toContain(await Bun.file(result.outputPath!).text());
+		expect(retainSpy.mock.calls[0]?.[2]?.documentId).toBe(`root-session/${id}`);
+
+		const failed = scoutSession(() => {
+			throw new Error("Provider unavailable");
+		});
+		const failedResult = await runScout("FailedScout", failed, { eventBus: sharedBus, subagentEventBus: sharedBus });
+		expect(failedResult.exitCode).not.toBe(0);
+		expect(retainSpy).toHaveBeenCalledTimes(1);
+		state.dispose();
 	});
 
 	it("a caller-signal abort keeps the kept-alive agent resumable via irc", async () => {
