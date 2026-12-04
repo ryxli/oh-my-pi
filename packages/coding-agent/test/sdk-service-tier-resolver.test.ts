@@ -10,8 +10,9 @@ import {
 	type ExtensionFactory,
 } from "@oh-my-pi/pi-coding-agent/sdk";
 import type { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { TempDir, withTimeout } from "@oh-my-pi/pi-utils";
+import { logger, TempDir, withTimeout } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 import { bareSessionOptions } from "./helpers/sdk-bare-session";
 
@@ -143,7 +144,7 @@ describe.serial("createAgentSession resolveServiceTierByFamily", () => {
 				async () => {
 					throw new Error("Unexpected network request in SDK service-tier regression test");
 				},
-				{ preconnect: globalThis.fetch.preconnect },
+				{ preconnect: () => {} },
 			),
 		);
 	});
@@ -179,6 +180,62 @@ describe.serial("createAgentSession resolveServiceTierByFamily", () => {
 	}
 
 	const allTiers = (tier: string) => ({ "tier.openai": tier, "tier.anthropic": tier, "tier.google": tier });
+
+	it("does not prewarm a disposed SDK session after delayed key resolution", async () => {
+		const previousPreference = Bun.env.PI_CODEX_WEBSOCKET;
+		Bun.env.PI_CODEX_WEBSOCKET = "1";
+		const entered = Promise.withResolvers<void>();
+		const key = Promise.withResolvers<string>();
+		installCapturingWebSocket();
+		const completed = Promise.withResolvers<void>();
+		const debug = vi.spyOn(logger, "debug").mockImplementation(message => {
+			if (message === "Codex websocket prewarm failed") completed.resolve();
+		});
+		let session: AgentSession | undefined;
+		try {
+			({ session } = await createAgentSession({
+				...sessionOptions(
+					Settings.isolated({
+						"memory.backend": "off",
+						"providers.openaiWebsockets": "on",
+						enabledModels: ["openai-codex/deferred-model"],
+					}),
+				),
+				extensions: [deferredCodexProviderExtension],
+				modelPattern: "openai-codex/deferred-model",
+				bindProcessState: false,
+				autoTitle: false,
+				cacheWarming: "off",
+				getApiKey: async () => {
+					entered.resolve();
+					return key.promise;
+				},
+			}));
+			await entered.promise;
+			await session.dispose();
+			key.resolve("RUNTIME_CODEX_KEY");
+			await withTimeout(completed.promise, 1000, "Disposed prewarm did not finish");
+			expect(session.lifecycleSignal.aborted).toBe(true);
+			const reason: unknown = session.lifecycleSignal.reason;
+			if (!(reason instanceof Error)) throw new Error("Expected a session disposal error");
+			expect(CapturingWebSocket.instances).toHaveLength(0);
+			expect(session.providerSessionState.size).toBe(0);
+			expect(debug).toHaveBeenCalledWith("Codex websocket prewarm failed", {
+				error: reason.message,
+				provider: session.model?.provider,
+				model: session.model?.id,
+			});
+		} finally {
+			key.resolve("RUNTIME_CODEX_KEY");
+			await session?.dispose();
+			try {
+				if (session) await withTimeout(completed.promise, 1000, "Disposed prewarm did not finish");
+			} finally {
+				if (previousPreference === undefined) delete Bun.env.PI_CODEX_WEBSOCKET;
+				else Bun.env.PI_CODEX_WEBSOCKET = previousPreference;
+			}
+		}
+	});
 
 	it.each([
 		{

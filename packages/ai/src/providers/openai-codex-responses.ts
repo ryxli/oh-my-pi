@@ -3431,6 +3431,7 @@ export async function prewarmOpenAICodexResponses(
 		captureResponseHeaders?: boolean;
 	},
 ): Promise<void> {
+	options?.signal?.throwIfAborted();
 	const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
 	if (!apiKey) return;
 	const accountId = getCodexAccountId(apiKey);
@@ -3453,6 +3454,7 @@ export async function prewarmOpenAICodexResponses(
 	const codexClientVersion = getCodexClientVersion();
 	const requestIdentity = createCodexCompatibilityIdentity(metadataSession);
 	const attestation = await getCodexAttestationHeader(accountId);
+	options?.signal?.throwIfAborted();
 	const routedRequest: Pick<RequestBody, "model" | "service_tier"> = {
 		model: model.requestModelId ?? model.id,
 	};
