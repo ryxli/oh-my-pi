@@ -329,6 +329,198 @@ function toolResultText(sessionManager: SessionManager, toolCallId: string): str
 }
 
 describe("AgentSession concurrent prompt guard", () => {
+	it.each([false, true])("applies a staged scene cut after settling (continue=%s)", async shouldContinue => {
+		const model = getBundledModel("anthropic", "claude-sonnet-4-5")!;
+		const mock = createMockModel({ handler: () => ({ content: ["Done"] }) });
+		const agent = new Agent({
+			getApiKey: () => "test-key",
+			initialState: { model, systemPrompt: ["Test"], tools: [] },
+			streamFn: mock.stream,
+			convertToLlm,
+		});
+		const scene = start({
+			agent,
+			sessionManager: SessionManager.inMemory(tempDir),
+		});
+		const continuations: string[] = [];
+		const capsuleEvents: string[] = [];
+		scene.subscribe(event => {
+			if (event.type === "scene_cut_applied") continuations.push(event.continuation);
+			if (
+				(event.type === "message_start" || event.type === "message_end") &&
+				event.message.role === "custom" &&
+				event.message.customType === "scene-cut-message"
+			) {
+				capsuleEvents.push(event.type);
+				expect(
+					scene.sessionManager
+						.getBranch()
+						.filter(entry => entry.type === "custom_message" && entry.customType === "scene-cut-message"),
+				).toHaveLength(1);
+			}
+		});
+		scene.stageSceneCut({
+			label: "Next task",
+			state: ["The previous task is complete."],
+			objective: "Inspect the retained artifact.",
+			exit: "Artifact inspected.",
+			continue: shouldContinue,
+		});
+		await scene.prompt("Obsolete task context");
+		await scene.waitForIdle();
+		expect(continuations).toEqual([shouldContinue ? "continue" : "wait"]);
+		expect(mock.calls).toHaveLength(shouldContinue ? 2 : 1);
+		expect(capsuleEvents).toEqual(["message_start", "message_end"]);
+		expect(JSON.stringify(scene.messages)).toContain("Inspect the retained artifact.");
+		if (shouldContinue) {
+			expect(JSON.stringify(mock.calls[1].context.messages)).toContain("Inspect the retained artifact.");
+		} else {
+			await scene.prompt("Now inspect it");
+			expect(mock.calls).toHaveLength(2);
+			expect(JSON.stringify(mock.calls[1].context.messages)).toContain("Inspect the retained artifact.");
+		}
+		expect(
+			scene.messages.filter(message => message.role === "custom" && message.customType === "scene-cut-message"),
+		).toHaveLength(1);
+		expect(
+			scene.sessionManager
+				.buildSessionContext()
+				.messages.filter(message => message.role === "custom" && message.customType === "scene-cut-message"),
+		).toHaveLength(1);
+		expect(capsuleEvents).toEqual(["message_start", "message_end"]);
+	});
+
+	it.each(["abort", "dispose", "steer"] as const)(
+		"honors %s while preparing automatic scene continuation",
+		async action => {
+			const model = getBundledModel("anthropic", "claude-sonnet-4-5")!;
+			const mock = createMockModel({ handler: () => ({ content: ["Done"] }) });
+			const agent = new Agent({
+				getApiKey: () => "test-key",
+				initialState: { model, systemPrompt: ["Test"], tools: [] },
+				streamFn: mock.stream,
+				convertToLlm,
+			});
+			const preparing = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			let preparations = 0;
+			const runtime = new ExtensionRuntime();
+			const extension = await loadExtensionFromFactory(
+				pi => {
+					pi.on("before_agent_start", async () => {
+						if (++preparations === 2) {
+							preparing.resolve();
+							await release.promise;
+						}
+						return {
+							systemPrompt: ["Prepared scene policy"],
+							message: { customType: "scene-policy", content: "Prepared scene context", display: false },
+						};
+					});
+				},
+				tempDir,
+				new EventBus(),
+				runtime,
+				"scene-preparation",
+			);
+			const sessionManager = SessionManager.inMemory(tempDir);
+			const extensionRunner = new ExtensionRunner(
+				[extension],
+				runtime,
+				tempDir,
+				sessionManager,
+				sharedModelRegistry,
+			);
+			const scene = start({
+				agent,
+				sessionManager,
+				extensionRunner,
+				settings: Settings.isolated(),
+				modelRegistry: sharedModelRegistry,
+			});
+			scene.stageSceneCut({
+				label: "Next",
+				state: ["Prior task done"],
+				objective: "New scene objective",
+				exit: "Done",
+				continue: true,
+			});
+			const pending = scene.prompt("Old scene");
+			await preparing.promise;
+			try {
+				if (action === "abort") await scene.abort();
+				else if (action === "dispose") scene.beginDispose();
+				else await scene.prompt("User directive wins", { streamingBehavior: "steer" });
+			} finally {
+				release.resolve();
+			}
+			await pending;
+			await scene.waitForIdle();
+			expect(mock.calls).toHaveLength(action === "steer" ? 2 : 1);
+			expect(
+				scene.messages.filter(message => message.role === "custom" && message.customType === "scene-cut-message"),
+			).toHaveLength(1);
+			if (action === "steer") {
+				expect(JSON.stringify(mock.calls[1].context.messages)).toContain("User directive wins");
+				expect(JSON.stringify(mock.calls[1].context.messages)).toContain("Prepared scene context");
+				expect(mock.calls[1].context.systemPrompt).toEqual(["Prepared scene policy"]);
+				expect(preparations).toBe(3);
+			} else {
+				expect(
+					scene.messages.filter(message => message.role === "custom" && message.customType === "scene-policy"),
+				).toHaveLength(0);
+				expect(preparations).toBe(2);
+			}
+		},
+	);
+
+	it("prepares each chained scene once and stops after eight automatic continuations", async () => {
+		const model = getBundledModel("anthropic", "claude-sonnet-4-5")!;
+		let responses = 0;
+		const mock = createMockModel({
+			handler: () => {
+				scene.stageSceneCut({
+					label: `Scene ${++responses}`,
+					state: ["Prior scene done"],
+					objective: `Objective ${responses}`,
+					exit: "Done",
+					continue: true,
+				});
+				return { content: ["Done"] };
+			},
+		});
+		const agent = new Agent({
+			getApiKey: () => "test-key",
+			initialState: { model, systemPrompt: ["Test"], tools: [] },
+			streamFn: mock.stream,
+			convertToLlm,
+		});
+		const extensionRunner = {
+			emit: vi.fn().mockResolvedValue(undefined),
+			emitBeforeAgentStart: vi.fn().mockResolvedValue(undefined),
+			hasHandlers: vi.fn().mockReturnValue(false),
+		} as unknown as ExtensionRunner;
+		const scene = start({
+			agent,
+			sessionManager: SessionManager.inMemory(tempDir),
+			extensionRunner,
+			settings: Settings.isolated(),
+			modelRegistry: sharedModelRegistry,
+		});
+		const continuations: string[] = [];
+		scene.subscribe(event => {
+			if (event.type === "scene_cut_applied") continuations.push(event.continuation);
+		});
+		await scene.prompt("Start");
+		await scene.waitForIdle();
+		expect(mock.calls).toHaveLength(9);
+		expect(extensionRunner.emitBeforeAgentStart).toHaveBeenCalledTimes(9);
+		expect(continuations).toEqual([...Array(8).fill("continue"), "limit"]);
+		for (const call of mock.calls.slice(1)) {
+			expect(JSON.stringify(call.context.messages).match(/# Scene: Scene /g)).toHaveLength(1);
+		}
+	});
+
 	it("continues a main session from session_stop feedback before settling", async () => {
 		const mock = doneModel();
 		const stopEvents: Array<{
