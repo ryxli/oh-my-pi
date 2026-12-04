@@ -67,6 +67,7 @@ function skill(content: string, attribution: "agent" | "user"): MessageStartEven
 function bridge(cwd = process.cwd()) {
 	const { write, bodies } = captureWarp();
 	let id = sessionId;
+	let nextRunId = 1;
 	type Handler = (event: BridgeEvent, context: ExtensionContext) => void;
 	const handlers = new Map<string, Handler>();
 	createWarpEventBridgeExtension()({
@@ -99,7 +100,7 @@ function bridge(cwd = process.cwd()) {
 				stopReason,
 				errorMessage,
 			} as AssistantMessage;
-			send({ type: "agent_end", messages: [message], willContinue });
+			send({ type: "agent_end", runId: nextRunId++, messages: [message], willContinue });
 		},
 	};
 }
@@ -158,7 +159,7 @@ describe("Warp CLI-agent events", () => {
 		const { send, finish, write, bodies } = bridge();
 		write.mockClear();
 		send(user("A"));
-		send({ type: "agent_start" });
+		send({ type: "agent_start", runId: 1 });
 		send({ type: "input", text: "B", source: "interactive" });
 		finish("answer A");
 		send(user("B"));

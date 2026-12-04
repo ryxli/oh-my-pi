@@ -1458,7 +1458,7 @@ describe("ExtensionRunner", () => {
 			vi.useRealTimers();
 			presented = Promise.withResolvers();
 			answer = Promise.withResolvers();
-			const notification = runner.emit({ type: "agent_end", messages: [] });
+			const notification = runner.emit({ type: "agent_end", runId: 1, messages: [] });
 			const dialogSignal = await presented.promise;
 			await notification;
 			expect(errors).toMatchObject([{ error: expect.stringContaining("timed out after 15ms") }]);
@@ -2669,7 +2669,7 @@ describe("ExtensionRunner", () => {
 			// createContext is the per-event allocation the fast path defers.
 			const createContextSpy = vi.spyOn(runner, "createContext");
 
-			await runner.emit({ type: "agent_start" });
+			await runner.emit({ type: "agent_start", runId: 1 });
 			expect(createContextSpy).not.toHaveBeenCalled();
 			expect(errors).toEqual([]);
 
@@ -2732,7 +2732,7 @@ describe("ExtensionRunner", () => {
 			]);
 			const errors = collectErrors(runner);
 
-			await runner.emit({ type: "agent_end", messages: [] });
+			await runner.emit({ type: "agent_end", runId: 1, messages: [] });
 			expect(errors).toEqual([]);
 			expect(seen).toEqual([
 				"switcher:session_switch",
@@ -2782,7 +2782,7 @@ describe("ExtensionRunner", () => {
 					session_before_shutdown: () => asked++,
 				}),
 			]);
-			void runner.emit({ type: "agent_end", messages: [] });
+			void runner.emit({ type: "agent_end", runId: 1, messages: [] });
 			const controller = new AbortController();
 			const startedAt = performance.now();
 			const emission = runner.emit({ type: "session_before_shutdown", signal: controller.signal });

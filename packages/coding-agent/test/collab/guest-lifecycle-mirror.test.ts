@@ -103,15 +103,17 @@ describe("collab guest extension lifecycle mirror", () => {
 			room,
 			{ type: "agent_start" },
 			agentEnd,
+			{ type: "agent_start" },
 			{ type: "agent_end", messages: [], isTerminal: false },
 			{ type: "agent_start" },
 			{ type: "agent_end", messages: [], isTerminal: false, awaitingAsyncWork: true },
 		);
 		await room.barrier();
 
-		expect(ofType("agent_start")).toHaveLength(2);
+		const startIds = ofType("agent_start").map(event => event.runId);
+		expect(startIds).toEqual([1, 2, 3]);
 		const ends = ofType("agent_end");
-		expect(ends).toHaveLength(3);
+		expect(ends.map(event => event.runId)).toEqual(startIds);
 		expect(ends[0]!.willContinue).toBeUndefined();
 		expect(ends[1]!.willContinue).toBe(true);
 		expect(ends[1]).not.toHaveProperty("awaitingAsyncWork");
@@ -169,6 +171,7 @@ describe("collab guest extension lifecycle mirror", () => {
 		await room.guest.leave("mid-run");
 		const ends = ofType("agent_end");
 		expect(ends).toHaveLength(1);
+		expect(ends[0]?.runId).toBe(ofType("agent_start")[0]?.runId);
 		expect(ends[0]!.willContinue).toBeUndefined();
 	});
 
