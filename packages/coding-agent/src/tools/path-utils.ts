@@ -426,7 +426,7 @@ function isUnderRootLexical(target: string, root: string): boolean {
 	return !!relative && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
-async function tryRealpath(target: string): Promise<string | null> {
+export async function tryRealpath(target: string): Promise<string | null> {
 	try {
 		return await fs.promises.realpath(target);
 	} catch {

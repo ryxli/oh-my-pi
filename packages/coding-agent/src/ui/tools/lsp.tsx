@@ -8,6 +8,7 @@
  * (retry)` then a per-action body.
  */
 import type { TspSpan, TspText, TspTone } from "@oh-my-pi/pi-wire";
+import type { LspToolDetails } from "../../tools/details/lsp";
 import type { ToolHead, ToolPresenter, ToolView } from "./contract";
 import { resultText } from "./default";
 import { registerToolPresenter } from "./registry";
@@ -18,6 +19,7 @@ import { countText, FileRow, inlineErrorView } from "./search-common";
 export interface LspArgs {
 	readonly action?: string;
 	readonly file?: string;
+	readonly workspace?: string;
 	readonly line?: number | null;
 	readonly symbol?: string;
 	readonly new_name?: string | null;
@@ -88,7 +90,7 @@ function locationFiles(lines: readonly string[]): LspLocationFile[] {
 	return [...files].map(([path, locations]) => ({ path, locations }));
 }
 
-function LocationFile(props: { readonly file: LspLocationFile; readonly noun: string }) {
+function LocationFile(props: { readonly file: LspLocationFile; readonly noun: string; readonly cwd?: string }) {
 	const { file } = props;
 	const lines = file.locations.map(location => location.line);
 	const contiguous = lines.every((line, i) => i === 0 || line === lines[i - 1]! + 1);
@@ -97,6 +99,7 @@ function LocationFile(props: { readonly file: LspLocationFile; readonly noun: st
 			<FileRow
 				id={file.path}
 				path={file.path}
+				cwd={props.cwd}
 				badge={{ text: String(lines.length), title: countText(lines.length, props.noun) }}
 			/>
 			<code
@@ -146,7 +149,7 @@ function lspHead(args: LspArgs | undefined, meta: readonly TspText[]): ToolHead 
 		title: title(args?.action),
 		...(target ? { target, targetKind: "path" as const } : {}),
 		...(href ? { href } : {}),
-		meta,
+		meta: args?.workspace ? [`workspace: ${args.workspace}`, ...meta] : meta,
 	};
 }
 
@@ -160,9 +163,10 @@ function lspTerm(args: LspArgs | undefined, extra?: Partial<LspTerm>): LspTerm {
 	const newName = args?.new_name ?? undefined;
 	const at = args?.file ? ` ${fileLine(args.file, args.line)}` : "";
 	const symbol = args?.symbol && newName === undefined ? ` (${args.symbol})` : "";
+	const workspace = args?.workspace ? ` [workspace: ${args.workspace}]` : "";
 	return {
 		look: "lsp",
-		description: `${action}${at}${symbol}`,
+		description: `${action}${at}${symbol}${workspace}`,
 		newName,
 		...extra,
 	};
@@ -182,7 +186,7 @@ function countSpans(counts: Readonly<Record<string, number>>): TspSpan[] {
 	return spans;
 }
 
-export const lspPresenter: ToolPresenter<LspArgs> = {
+export const lspPresenter: ToolPresenter<LspArgs, LspToolDetails> = {
 	inline: true,
 	merge: true,
 	call: args => ({
@@ -240,7 +244,7 @@ export const lspPresenter: ToolPresenter<LspArgs> = {
 			return {
 				head: lspHead(args, [...callMeta(args), count]),
 				preview: { lines: DIAGNOSTICS_PREVIEW },
-				body: files.map(file => <LocationFile file={file} noun={noun} />),
+				body: files.map(file => <LocationFile file={file} noun={noun} cwd={result.details?.request?.workspace} />),
 				term: lspTerm(args, { result: true, facts, locations: files }),
 			};
 		}
