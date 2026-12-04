@@ -23,6 +23,7 @@ import {
 	resolveScheduleWhen,
 } from "../session/scheduled-prompts";
 import { getOAuthProviders } from "@oh-my-pi/pi-ai/oauth";
+import { hindsightStatsMemory } from "../hindsight/memory-graph";
 import { journalJudgmentUsage, resolveJudge, sharedJudgmentCache } from "../judgment";
 import type { AgentSession } from "../session/agent-session";
 import type { SessionOAuthAccountList } from "../session/agent-session-types";
@@ -256,7 +257,10 @@ function launchSessionStatsDashboard(
 		telemetry: owner.session.agent.telemetry,
 		cache: sharedJudgmentCache(),
 	});
-	return launchStatsDashboard(args, async () => judge);
+	return launchStatsDashboard(args, {
+		judge: async () => judge,
+		memory: hindsightStatsMemory(async () => owner.settings),
+	});
 }
 
 /** `/jobs [full]` as plain text: one fenced block keeps the tree rails aligned. */
