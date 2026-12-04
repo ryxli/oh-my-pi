@@ -7,10 +7,10 @@
 import { untrack } from "@oh-my-pi/pi-tui";
 import type { TerminalCapabilities } from "@oh-my-pi/pi-tui/driver/contract";
 import type { InputEvent, TerminalDriverOptions } from "@oh-my-pi/pi-tui/driver/index";
-import { getProjectDir } from "@oh-my-pi/pi-utils/dirs";
+import { getAgentDir, getProjectDir } from "@oh-my-pi/pi-utils/dirs";
 import { exitProcess } from "@oh-my-pi/pi-utils/postmortem";
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards";
-import { configOverlayPaths, readConfigOverlay } from "../config/config-overlays";
+import { configOverlayPaths, localConfigPath, readConfigOverlay } from "../config/config-overlays";
 import { initTheme } from "../ui/theme/service";
 import { composerBorderColor } from "./interactive/border-color";
 import { AppFrame } from "./interactive/frame";
@@ -53,18 +53,19 @@ export function beginStartupComposer(options: PrepaintComposerOptions = {}): voi
 }
 
 /**
- * Whether the config overlays (`PI_CONFIG_FILES`, then the `--config` `files`) leave the cached first
- * frame valid: none sets a setting declared `prepaint`, nor a scalar at a group holding one (legacy
- * `theme: <name>` migrates into `theme.dark`). An unreadable overlay fails the launch, so nothing
- * paints before its error.
+ * Whether the config overlays leave the cached first frame valid: none sets a setting declared
+ * `prepaint`, nor a scalar at a group holding one (legacy `theme: <name>` migrates into `theme.dark`).
+ * An invalid overlay fails the launch, so nothing paints before its error.
  */
 export async function overlaysKeepPrepaint(files: readonly string[]): Promise<boolean> {
 	const paths = configOverlayPaths(getProjectDir(), files);
-	if (paths.length === 0) return true;
-	// Latency boundary: only a launch with overlays loads the declarations that mark prepaint settings.
-	const [{ all }] = await Promise.all([import("../config/registry"), import("./settings")]);
-	const ids = all().flatMap(setting => (setting.definition.prepaint ? [setting.id] : []));
 	try {
+		const local = await readConfigOverlay(localConfigPath(getAgentDir()), { optional: true });
+		if (paths.length === 0 && Object.keys(local).length === 0) return true;
+		// Latency boundary: only a launch with overlays loads the declarations that mark prepaint settings.
+		const [{ all }] = await Promise.all([import("../config/registry"), import("./settings")]);
+		const ids = all().flatMap(setting => (setting.definition.prepaint ? [setting.id] : []));
+		if (configuresAny(local, ids)) return false;
 		for (const file of paths) {
 			if (configuresAny(await readConfigOverlay(file), ids)) return false;
 		}
