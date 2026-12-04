@@ -48,6 +48,7 @@ describe("ExtensionContext async job access", () => {
 		expect(ctx.cancelAsyncJob("job-1")).toBe(false);
 		expect(ctx.startAsyncJob).toBeUndefined();
 		expect(ctx.startAgent).toBeUndefined();
+		expect(ctx.registerBackgroundJob).toBeUndefined();
 	});
 
 	it("cancels through the owning session", () => {
@@ -63,6 +64,16 @@ describe("ExtensionContext async job access", () => {
 		expect(ctx.cancelAsyncJob("job-1")).toBe(true);
 		expect(ctx.cancelAsyncJob("job-2")).toBe(false);
 		expect(cancelled).toEqual(["job-1", "job-2"]);
+	});
+
+	it("exposes registration only to the runner's owning agent", () => {
+		const registerBackgroundJob = vi.fn(() => "job-1");
+		const runner = createRunner({ getSnapshot: () => null, cancel: () => false, registerBackgroundJob });
+		const run = async () => "done";
+		expect(runner.createContext().registerBackgroundJob?.("Work", run)).toBe("job-1");
+		expect(registerBackgroundJob).toHaveBeenCalledWith("Work", run);
+		const delegated = runner.createContext(undefined, undefined, { ...runner.createContext().agent, id: "advisor" });
+		expect(delegated.registerBackgroundJob).toBeUndefined();
 	});
 });
 

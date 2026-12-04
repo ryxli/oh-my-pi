@@ -86,6 +86,7 @@ import type { Keybinding } from "../../config/keybindings/app-keybindings";
 import type { AutocompleteItem, AutocompleteProvider } from "../../autocomplete/autocomplete";
 import type { KeyId } from "../../config/keybindings/key-id";
 import type { logger as PiLogger } from "@oh-my-pi/pi-utils";
+import type { RegisterBackgroundJob } from "../../async";
 import type { KeybindingsManager } from "../../config/keybindings/keybindings";
 import type { ComposerDecorator, SubmitTransform } from "../../ui/composer/composer";
 import type { VimMode } from "../../ui/composer/vim";
@@ -679,6 +680,7 @@ export type ExtensionMode = "tui" | "rpc" | "json" | "print";
 export interface ExtensionAsyncJobAccess {
 	getSnapshot(): AsyncJobSnapshot | null;
 	cancel(id: string): boolean;
+	registerBackgroundJob?: RegisterBackgroundJob;
 	/** The session's job manager; without it `ctx.startAsyncJob` and `ctx.startAgent` are absent. */
 	manager?: AsyncJobManagerApi;
 	/** Agent registry, bus and output naming `ctx.startAgent` uses; without it `ctx.startAgent` is absent. */
@@ -998,6 +1000,11 @@ export interface ExtensionContext {
 	 * does. Returns false when this session owns no running job by that id, or no session owns the context.
 	 */
 	cancelAsyncJob(id: string): boolean;
+	/**
+	 * Register a background job owned by this session and return its ID.
+	 * If this function is unavailable, run the work in the foreground.
+	 */
+	registerBackgroundJob?: RegisterBackgroundJob;
 	/** Compact the session context (interactive mode shows UI). */
 	compact(instructionsOrOptions?: string | CompactOptions): Promise<void>;
 	/** Whether UI is available (false in print/RPC mode) */
