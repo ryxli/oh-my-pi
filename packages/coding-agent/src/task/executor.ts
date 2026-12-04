@@ -70,6 +70,7 @@ import type { MCPManagerApi, MCPToolGrant, MCPToolScope } from "../mcp/manager";
 import type { MnemopiSessionStateApi } from "../mnemopi/state";
 import { initializeExtensions } from "../modes/runtime-init";
 import subagentAsyncPendingTemplate from "../prompts/system/subagent-async-pending.md" with { type: "text" };
+import subagentExecuteWriteReminderTemplate from "../prompts/system/subagent-execute-write-reminder.md" with { type: "text" };
 import subagentSystemPromptTemplate from "../prompts/system/subagent-system-prompt.md" with { type: "text" };
 import submitReminderTemplate from "../prompts/system/subagent-yield-reminder.md" with { type: "text" };
 import {
@@ -133,6 +134,12 @@ import { existingSubagentWorkerPool, subagentWorkerPool } from "../thread/subage
 import { buildNamedToolChoice } from "../utils/tool-choice";
 import type { WorkspaceTree } from "../workspace-tree";
 import { isCompletionProbeEnabled, startCompletionProbe } from "./completion-probe";
+import {
+	type ExecuteYieldGuard,
+	executeWritesChanged,
+	snapshotExecuteWrite,
+	validateExecuteMode,
+} from "./execute-mode";
 import { appendToolResult, createTaskWidgetInputs, TOOLS_SOURCE_LABEL } from "./widget-inputs";
 import { TextTap } from "../job-widgets/text-tap";
 import { TOOLS_SOURCE_ID } from "../job-widgets/types";
@@ -498,6 +505,10 @@ export interface ExecutorOptions {
 	assignment?: string;
 	/** Shared background from the task call (`task.batch`), rendered into the subagent's system prompt. */
 	context?: string;
+	/** Frozen execution mode rejects a successful terminal yield unless a declared target changes. */
+	mode?: "execute";
+	/** Workspace-relative files a frozen execution task must change. */
+	writes?: string[];
 	/**
 	 * The session's active overall plan, handed off so subagents spawned during
 	 * plan execution share the same plan context as the main agent. Omitted when
@@ -1532,6 +1543,8 @@ interface RunMonitorArgs {
 	completionProbe: boolean;
 	/** Fires each time a terminal `yield` is recorded for this run. */
 	onYieldAccepted?: () => void;
+	/** Execute-mode yields are evaluated by the driver before the session terminates. */
+	executeMode: boolean;
 }
 
 /**
@@ -1555,6 +1568,10 @@ interface SubagentRunMonitor {
 	markFinalYieldForced(forced: boolean): void;
 	/** Epoch ms when the run's terminal `yield` was recorded; undefined while none is latched. */
 	yieldAcceptedAt(): number | undefined;
+	/** Whether the latest recorded terminal yield is successful. */
+	lastYieldSucceeded(): boolean;
+	/** Unlatch a successful yield so the same live session can receive one correction turn. */
+	invalidateYieldForCorrection(): void;
 	runtimeLimitExceeded(): boolean;
 	/** True once the soft-budget stop fired: the free-running turn was aborted and the run is being driven to a forced final yield. */
 	budgetStopRequested(): boolean;
@@ -2438,16 +2455,18 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 						yieldAcceptedAt = undefined;
 					}
 					if (endsRun) {
+						const checkExecuteYield =
+							event.toolName === "yield" && args.executeMode && yieldCalled && !yieldFailed;
 						if (
 							event.toolName === "yield" &&
-							(activeSession?.wakeSources !== undefined || (stepsHeld && !yieldFailed))
+							(activeSession?.wakeSources !== undefined ||
+								(stepsHeld && !yieldFailed) ||
+								(checkExecuteYield && Array.isArray(recordedYields(progress).at(-1)?.type)))
 						) {
-							// Terminal yield while something can still wake the run, or
-							// a step's yield while later steps remain: park the run behind
-							// the quiescence barrier and the next step instead of
-							// completing it (see requestYieldTurnStop).
+							// Stop the turn without ending the drive. A forced or complete
+							// incremental yield may need this stop even in execute mode.
 							requestYieldTurnStop();
-						} else {
+						} else if (!checkExecuteYield) {
 							requestAbort("terminate");
 						}
 					}
@@ -2796,6 +2815,16 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 			finalYieldForced = forced;
 		},
 		yieldAcceptedAt: () => yieldAcceptedAt,
+		lastYieldSucceeded: () => yieldCalled && !yieldFailed,
+		invalidateYieldForCorrection: () => {
+			const extracted = progress.extractedToolData;
+			if (yieldCalled && extracted?.yield?.length) {
+				progress.extractedToolData = { ...extracted, yield: extracted.yield.slice(0, -1) };
+			}
+			yieldCalled = false;
+			yieldAcceptedAt = undefined;
+			lastReportTurnText = undefined;
+		},
 		runtimeLimitExceeded: () => runtimeLimitExceeded,
 		terminalError: () => terminalError,
 		hasExplicitAbortReason: () =>
@@ -2952,8 +2981,8 @@ function endsRun(err: unknown): boolean {
  * classify the terminal assistant state. A soft-budget stop short-circuits the
  * reminder ladder into a single forced final yield so partial findings still
  * come back as a real report. Without a `yield` tool (`structured: false`) an
- * idle turn already ended on the final message, so only a budget stop prompts
- * again: one tool-less wrap-up turn.
+ * idle turn already ended on the final message. A budget stop prompts one
+ * tool-less wrap-up turn; execute mode allows one missing-write correction.
  */
 async function driveSessionToResult(
 	session: AgentSession,
@@ -2983,6 +3012,7 @@ async function driveSessionToResult(
 		/** Where what each prompt before the last delivered goes; unset, the reports go nowhere. */
 		stepReports?: StepReportRoute;
 	} = {},
+	executeGuard?: ExecuteYieldGuard,
 ): Promise<DriveOutcome> {
 	const { solutionSpace, onPromptBusy, restore, continuing, steps, stepReports } = options;
 	const structured = options.structured !== false;
@@ -2991,6 +3021,7 @@ async function driveSessionToResult(
 	let error: string | undefined;
 	let aborted = false;
 	let abortReasonText: string | undefined;
+	let executeWritesVerified = false;
 	// Cost-cap refusals are terminal: no retry or reminder can be sent until the cap is raised.
 	const refusalBefore = session.costCapRefusal;
 	const costCapRefusal = (): CostCapRefusal | undefined => {
@@ -3192,27 +3223,58 @@ async function driveSessionToResult(
 		// Runs that exhaust the ladder once their run ended, or hit a terminal
 		// model error, skip the barrier; teardown reaps their jobs. Each step
 		// settles the same way before the next one is sent.
-		const settle = async (): Promise<void> => {
+		// Ordinary execute yields already stop the provider loop through the
+		// session's terminal-tool hook. Verify their result here, after quiescence.
+		const settle = async (lastStep: boolean): Promise<void> => {
 			let asyncPendingNoticeSent = false;
+			let executeCorrectionSent = false;
 			while (!abortSignal.aborted) {
-				if (!monitor.yieldCalled()) {
-					await runYieldLadder();
-					if (
-						!monitor.yieldCalled() &&
-						(monitor.budgetStopRequested() ||
-							session.getLastAssistantMessage()?.stopReason === "error" ||
-							!session.isRunActive)
-					)
-						break;
-				}
+				if (!monitor.yieldCalled() && !executeCorrectionSent) await runYieldLadder();
 				// Let the parked yield's turn-stop session abort settle before
 				// prompting again (mirrors waitForBudgetStop).
 				await awaitAbortable(monitor.waitForYieldTurnStop());
 				if (!session.isRunActive) {
-					if (monitor.yieldCalled()) break;
-					continue;
+					const hasTextResult =
+						!structured &&
+						session.getLastAssistantMessage()?.stopReason === "stop" &&
+						resultDelivered({ exitCode, aborted }, monitor, structured);
+					if (
+						executeGuard &&
+						(lastStep || monitor.budgetStopRequested()) &&
+						(monitor.lastYieldSucceeded() || hasTextResult)
+					) {
+						try {
+							executeWritesVerified = await awaitAbortable(
+								executeWritesChanged(executeGuard.cwd, executeGuard.initialSnapshots),
+							);
+						} catch (snapshotError) {
+							if (abortSignal.aborted) throw snapshotError;
+							exitCode = 1;
+							error ??= `Unable to verify declared execute targets: ${snapshotError instanceof Error ? snapshotError.message : String(snapshotError)}`;
+							break;
+						}
+						if (!executeWritesVerified) {
+							if (executeCorrectionSent) {
+								exitCode = 1;
+								error ??= "Execute task completed successfully twice without changing a declared write target.";
+								break;
+							}
+							executeCorrectionSent = true;
+							monitor.invalidateYieldForCorrection();
+							const reminder = prompt.render(subagentExecuteWriteReminderTemplate, {
+								structured,
+								writes: executeGuard.initialSnapshots.map(snapshot => JSON.stringify(snapshot.declaredPath)),
+							});
+							await runTurn(() =>
+								dispatchPrompt(reminder, { attribution: "agent", synthetic: true }, "execute write correction"),
+							);
+							continue;
+						}
+					}
+					break;
 				}
 				if (!monitor.yieldCalled()) {
+					if (monitor.budgetStopRequested() || session.getLastAssistantMessage()?.stopReason === "error") break;
 					await awaitAbortable(session.waitForRunEnd());
 					continue;
 				}
@@ -3247,7 +3309,7 @@ async function driveSessionToResult(
 				// recorded yield: the next iteration's ladder demands a fresh one.
 			}
 		};
-		await settle();
+		await settle(!steps || steps.sent >= steps.prompts.length);
 
 		// Send each remaining step once the previous one was delivered: an
 		// accepted yield, or without `yield` a clean final message. A step that
@@ -3257,7 +3319,7 @@ async function driveSessionToResult(
 			const delivered = structured
 				? monitor.yieldCalled()
 				: session.getLastAssistantMessage()?.stopReason === "stop";
-			if (!delivered || abortSignal.aborted || monitor.budgetStopRequested()) break;
+			if (!delivered || exitCode !== 0 || abortSignal.aborted || monitor.budgetStopRequested()) break;
 			if (stepReports) {
 				const report = stepReport(monitor, structured, stepYieldStart);
 				if (report?.trim()) await awaitAbortable(sendStepReport(stepReports, report));
@@ -3271,7 +3333,7 @@ async function driveSessionToResult(
 			await runTurn(() =>
 				dispatchPrompt(stepPrompt, { attribution: "agent", solutionSpace }, `step prompt ${next + 1}`),
 			);
-			await settle();
+			await settle(next + 1 >= steps.prompts.length);
 		}
 
 		if (!monitor.yieldCalled()) {
@@ -3347,6 +3409,15 @@ async function driveSessionToResult(
 		}
 	} finally {
 		error ??= monitor.terminalError();
+		// An unverified execute result must not become successful through yield
+		// salvage, a structured prose fallback, or an abort racing the check.
+		if (executeGuard && !executeWritesVerified && (!monitor.yieldCalled() || monitor.lastYieldSucceeded())) {
+			if (monitor.lastYieldSucceeded()) monitor.invalidateYieldForCorrection();
+			if (exitCode === 0) {
+				exitCode = 1;
+				error ??= "Execute task did not deliver a result with a verified change to a declared write target.";
+			}
+		}
 		if (abortSignal.aborted && (!monitor.yieldCalled() || monitor.runtimeLimitExceeded())) {
 			aborted = monitor.isAbortedRun();
 			if (aborted) {
@@ -3922,6 +3993,7 @@ export function observeSubagentRun(session: AgentSession, options: ObserveSubage
 		softRequestBudgetNotice: false,
 		maxRuntimeMs: 0,
 		completionProbe: false,
+		executeMode: false,
 	});
 	emitSubagentStarted(options, agent, { id, detached: true, sessionFile, index: 0 });
 	monitor.setActiveSession(session);
@@ -4086,6 +4158,7 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 			onProgress: progress => reportJobProgress?.(progress),
 			onToolResult: result => appendToolResult(tools, result),
 			onYieldAccepted: registerWakeJob,
+			executeMode: false,
 		});
 
 		emitSubagentStarted(options, agent, { id, detached: true, sessionFile, index });
@@ -4589,6 +4662,7 @@ async function driveFollowUpTurn(
 		softRequestBudgetNotice,
 		maxRuntimeMs: options.maxRuntimeMs ?? 0,
 		completionProbe: options.completionProbe ?? false,
+		executeMode: false,
 	});
 
 	const startedPayload = emitSubagentStarted(options, agent, { id, detached: true, sessionFile, index });
@@ -5134,6 +5208,42 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		};
 	}
 
+	let executeGuard: ExecuteYieldGuard | undefined;
+	let executePreparationError = validateExecuteMode(options);
+	if (!executePreparationError && options.mode === "execute") {
+		try {
+			executeGuard = {
+				cwd: worktree ?? cwd,
+				initialSnapshots: await Promise.all(
+					options.writes!.map(write => snapshotExecuteWrite(worktree ?? cwd, write)),
+				),
+			};
+		} catch (snapshotError) {
+			executePreparationError = snapshotError instanceof Error ? snapshotError.message : String(snapshotError);
+		}
+	}
+	if (executePreparationError) {
+		return {
+			index,
+			id,
+			agent: agent.name,
+			agentSource: agent.source,
+			task,
+			assignment,
+			description: options.description,
+			exitCode: 1,
+			output: "",
+			stderr: executePreparationError,
+			truncated: false,
+			durationMs: Date.now() - startTime,
+			tokens: 0,
+			requests: 0,
+			modelOverride,
+			modelRole,
+			error: executePreparationError,
+		};
+	}
+
 	// Set up artifact paths and write input file upfront if artifacts dir provided
 	let subtaskSessionFile: string | undefined;
 	if (options.artifactsDir) {
@@ -5263,6 +5373,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		softRequestBudgetNotice,
 		maxRuntimeMs,
 		completionProbe,
+		executeMode: options.mode === "execute",
 	});
 	const progress = monitor.progress;
 	let unsubscribe: (() => void) | null = null;
@@ -5995,12 +6106,18 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			// last report turn, or a `yield`) as the run's result. Only a kept-alive
 			// agent has wake turns left to answer held messages in.
 			if (options.keepAlive !== false) releaseIrcWakes = session.holdIrcWakes();
-			const outcome = await driveSessionToResult(session, monitor, task, {
-				solutionSpace: options.solutionSpace,
-				structured,
-				steps: options.steps?.length ? { prompts: options.steps, sent: 1 } : undefined,
-				stepReports: options.parentAgentId ? { from: id, to: options.parentAgentId } : undefined,
-			});
+			const outcome = await driveSessionToResult(
+				session,
+				monitor,
+				task,
+				{
+					solutionSpace: options.solutionSpace,
+					structured,
+					steps: options.steps?.length ? { prompts: options.steps, sent: 1 } : undefined,
+					stepReports: options.parentAgentId ? { from: id, to: options.parentAgentId } : undefined,
+				},
+				executeGuard,
+			);
 			// Acceptance boundary (#11079): the run's final result is settled, so
 			// stamp the lifecycle and terminalize a ref the run-state mirror left
 			// `running` before the (possibly slow) cleanup below.
