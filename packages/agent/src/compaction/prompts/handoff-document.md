@@ -14,6 +14,8 @@ Register: address the successor directly in the imperative ("Fix X", "Run Y") â€
 The handoff mechanism is invisible to the document: NEVER list writing, generating, or delivering a handoff/summary/context document as progress or a next step. Progress and Next Steps cover the user's task only.
 </instruction>
 
+{{ provenance }}
+
 <output>
 Use exactly this structure:
 
@@ -21,7 +23,7 @@ Use exactly this structure:
 [What the user is trying to accomplish]
 
 ## Constraints & Preferences
-- [Any constraints, preferences, or requirements mentioned]
+- [USER <date> "<quote>"] [Constraint or preference] (scope: this task | this session | standing)
 
 ## Progress
 ### Done
@@ -46,6 +48,6 @@ Use exactly this structure:
 
 {% if additionalFocus %}
 <instruction>
-Additional focus: {{additionalFocus}}
+Additional focus: {{ additionalFocus }}
 </instruction>
 {% endif %}

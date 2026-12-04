@@ -10,6 +10,7 @@ import { prompt, stringifyJson } from "@oh-my-pi/pi-utils";
 import * as snapcompact from "@oh-my-pi/snapcompact";
 import type { AgentMessage } from "../types";
 import summarizationSystemPrompt from "./prompts/summarization-system.md" with { type: "text" };
+import summaryProvenancePrompt from "./prompts/summary-provenance.md" with { type: "text" };
 
 /** @deprecated Import these from `@oh-my-pi/snapcompact`. */
 export {
@@ -283,3 +284,6 @@ function renderToolCalls(calls: ToolCall[]): string {
 // ============================================================================
 
 export const SUMMARIZATION_SYSTEM_PROMPT = prompt.render(summarizationSystemPrompt);
+
+/** Source-tag rules every summary writer prompt embeds, so no summary line gains authority it never had. */
+export const SUMMARY_PROVENANCE_CONTEXT = { provenance: prompt.render(summaryProvenancePrompt) };

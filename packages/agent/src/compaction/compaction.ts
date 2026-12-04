@@ -103,6 +103,7 @@ import {
 	extractFileOpsFromMessage,
 	incompleteOutputError,
 	SUMMARIZATION_SYSTEM_PROMPT,
+	SUMMARY_PROVENANCE_CONTEXT,
 	serializeConversationForSummary,
 } from "./utils";
 
@@ -640,13 +641,13 @@ export function findCutPoint(
 // Summarization
 // ============================================================================
 
-const SUMMARIZATION_PROMPT = prompt.render(compactionSummaryPrompt);
+const SUMMARIZATION_PROMPT = prompt.render(compactionSummaryPrompt, SUMMARY_PROVENANCE_CONTEXT);
 
-const UPDATE_SUMMARIZATION_PROMPT = prompt.render(compactionUpdateSummaryPrompt);
+const UPDATE_SUMMARIZATION_PROMPT = prompt.render(compactionUpdateSummaryPrompt, SUMMARY_PROVENANCE_CONTEXT);
 
 const SHORT_SUMMARY_PROMPT = prompt.render(compactionShortSummaryPrompt);
 
-const HANDOFF_DOCUMENT_PROMPT = prompt.render(handoffDocumentPrompt);
+const HANDOFF_DOCUMENT_PROMPT = prompt.render(handoffDocumentPrompt, SUMMARY_PROVENANCE_CONTEXT);
 
 export const AUTO_HANDOFF_THRESHOLD_FOCUS = prompt.render(autoHandoffThresholdFocusPrompt);
 
@@ -1200,6 +1201,7 @@ export interface HandoffOptions {
 export function renderHandoffPrompt(customInstructions?: string): string {
 	if (!customInstructions) return HANDOFF_DOCUMENT_PROMPT;
 	return prompt.render(handoffDocumentPrompt, {
+		...SUMMARY_PROVENANCE_CONTEXT,
 		additionalFocus: customInstructions,
 	});
 }
