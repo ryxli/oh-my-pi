@@ -708,7 +708,7 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 			this.lastRetainedTurn = userTurns;
 			if (this.config.debug) {
 				logger.debug("Hindsight: auto-retain succeeded", {
-					providerSessionId: this.sessionId,
+					sessionId: this.sessionId,
 					bankId: this.bankId,
 					kind,
 					userTurns,
@@ -719,7 +719,7 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 			// An abort still persisted the payload; it is not a failure and the next start drains it.
 			if (signal?.aborted) return;
 			logger.warn("Hindsight: auto-retain failed", {
-				providerSessionId: this.sessionId,
+				sessionId: this.sessionId,
 				bankId: this.bankId,
 				error: String(err),
 			});
@@ -762,7 +762,7 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 			this.lastRetainedTurn = messages.filter(m => m.role === "user").length;
 		} catch (err) {
 			logger.warn("Hindsight: forced retain failed", {
-				providerSessionId: this.sessionId,
+				sessionId: this.sessionId,
 				bankId: this.bankId,
 				error: String(err),
 			});
