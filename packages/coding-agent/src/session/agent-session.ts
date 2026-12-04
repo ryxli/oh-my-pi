@@ -8528,18 +8528,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			return false;
 		}
 		if (!(await this.resetSessionContext({ preserveAsyncJobs: true })) || this.#isDisposed) return false;
-		this.sessionManager.appendCustomMessageEntry(
-			message.customType,
-			message.content,
-			message.display,
-			message.details,
-			message.attribution,
-		);
-		this.agent.appendMessage(message);
-		// Publish the durable capsule through the same live transcript path as
-		// an idle custom message, without persisting it again through agent events.
-		await this.#emitSessionEvent({ type: "message_start", message }, { detachExtensions: true });
-		await this.#emitSessionEvent({ type: "message_end", message }, { detachExtensions: true });
+		await this.#dispatchIdleCustomMessage(message, Date.now());
 		return true;
 	}
 
@@ -13019,7 +13008,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	/** Append a custom message to the agent context and persist it as a session entry. */
-	#appendCustomMessage<T>(message: CustomMessage<T>): void {
+	#appendCustomMessage<T>(message: CustomMessage<T>, timestamp = message.timestamp): void {
 		this.agent.appendMessage(message);
 		this.sessionManager.appendCustomMessageEntry(
 			message.customType,
@@ -13029,7 +13018,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			message.attribution,
 			// Its own timestamp, as `#persistMessageEnd` keeps one: a view rebuilt while its events are
 			// queued matches the entry to them by it.
-			message.timestamp,
+			timestamp,
 			message.excludeFromContext,
 		);
 	}
@@ -13226,7 +13215,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			return outcome.sessionClaimed;
 		}
 
-		this.#appendCustomMessage(normalizedAppMessage);
+		return this.#dispatchIdleCustomMessage(normalizedAppMessage);
+	}
+
+	async #dispatchIdleCustomMessage(normalizedAppMessage: CustomMessage, timestamp?: number): Promise<false> {
+		this.#appendCustomMessage(normalizedAppMessage, timestamp);
 		if (normalizedAppMessage.display === true) {
 			// Idle display append with no turn: notify session listeners so the interactive
 			// transcript paints it now instead of on the next rebuild. The entry is persisted
