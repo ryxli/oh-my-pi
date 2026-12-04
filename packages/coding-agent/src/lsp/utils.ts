@@ -468,30 +468,42 @@ export async function collectGlobMatches(
 	return { matches, truncated: false };
 }
 
-/**
- * Files a diagnostics `file` names: a path, a glob, or a `;`-separated list of
- * either (unless the whole string is itself an existing path).
- */
+/** A diagnostics input may be a semicolon-separated batch, or an existing literal path. */
+export async function splitDiagnosticInputs(file: string, cwd: string): Promise<string[]> {
+	const entries = file
+		.split(";")
+		.map(entry => entry.trim())
+		.filter(Boolean);
+	return entries.length > 1 && !(await pathExists(resolveToCwd(file, cwd))) ? entries : [file];
+}
+
+/** An existing file whose name contains brackets is a literal target, not a glob. */
+export async function isDiagnosticGlob(file: string, cwd: string): Promise<boolean> {
+	if (!hasGlobPattern(file)) return false;
+	try {
+		return !(await fs.stat(resolveToCwd(file, cwd))).isFile();
+	} catch (error) {
+		if (!isEnoent(error)) throw error;
+		return true;
+	}
+}
+
+/** Files a diagnostics input names: a path, a glob, or a batch of either. */
 export async function resolveDiagnosticTargets(
 	file: string,
 	cwd: string,
 	maxMatches: number,
 ): Promise<{ matches: string[]; truncated: boolean }> {
-	const entries = file
-		.split(";")
-		.map(entry => entry.trim())
-		.filter(entry => entry.length > 0);
-	if (entries.length > 1 && !(await pathExists(resolveToCwd(file, cwd)))) {
-		const matches = new Set<string>();
-		for (const entry of entries) {
-			if (matches.size >= maxMatches) return { matches: [...matches], truncated: true };
-			const resolved = await resolveDiagnosticTarget(entry, cwd, maxMatches - matches.size);
-			for (const match of resolved.matches) matches.add(match);
-			if (resolved.truncated) return { matches: [...matches], truncated: true };
-		}
-		return { matches: [...matches], truncated: false };
+	const entries = await splitDiagnosticInputs(file, cwd);
+	if (entries.length === 1) return resolveDiagnosticTarget(file, cwd, maxMatches);
+	const matches = new Set<string>();
+	for (const entry of entries) {
+		if (matches.size >= maxMatches) return { matches: [...matches], truncated: true };
+		const resolved = await resolveDiagnosticTarget(entry, cwd, maxMatches - matches.size);
+		for (const match of resolved.matches) matches.add(match);
+		if (resolved.truncated) return { matches: [...matches], truncated: true };
 	}
-	return resolveDiagnosticTarget(file, cwd, maxMatches);
+	return { matches: [...matches], truncated: false };
 }
 
 async function resolveDiagnosticTarget(
@@ -499,23 +511,9 @@ async function resolveDiagnosticTarget(
 	cwd: string,
 	maxMatches: number,
 ): Promise<{ matches: string[]; truncated: boolean }> {
-	if (!hasGlobPattern(file)) {
-		return { matches: [file], truncated: false };
-	}
-
-	const resolved = resolveToCwd(file, cwd);
-	try {
-		const stat = await fs.stat(resolved);
-		if (stat.isFile()) {
-			return { matches: [file], truncated: false };
-		}
-	} catch (error) {
-		if (!isEnoent(error)) {
-			throw error;
-		}
-	}
-
-	return collectGlobMatches(file, cwd, maxMatches);
+	return (await isDiagnosticGlob(file, cwd))
+		? collectGlobMatches(file, cwd, maxMatches)
+		: { matches: [file], truncated: false };
 }
 // =============================================================================
 // Hover Content Extraction
@@ -594,28 +592,88 @@ export function parseSymbolSpec(spec: string): { symbol: string; occurrence: num
 	return { symbol: match[1], occurrence };
 }
 
-export async function resolveSymbolColumn(filePath: string, line: number, symbolSpec?: string): Promise<number> {
+export interface SymbolPosition {
+	/** One-based file line, matching the LSP tool's public input. */
+	line: number;
+	character: number;
+	/** True when a unique file-wide match repaired a stale or approximate line hint. */
+	recovered: boolean;
+}
+
+export class AmbiguousSymbolPositionError extends Error {
+	constructor(
+		symbol: string,
+		requestedLine: number,
+		matches: ReadonlyArray<Pick<SymbolPosition, "line" | "character">>,
+	) {
+		const matchLines = Array.from(new Set(matches.map(match => match.line)));
+		const preview = matchLines.slice(0, 8).join(", ");
+		const suffix = matchLines.length > 8 ? ", …" : "";
+		super(
+			`Symbol "${symbol}" not found on line ${requestedLine}; found ${matches.length} occurrences at lines ${preview}${suffix}. Use one of those lines.`,
+		);
+		this.name = "AmbiguousSymbolPositionError";
+	}
+}
+
+/**
+ * Resolve an LSP position from an agent's line hint and symbol.
+ *
+ * Agents often know a symbol but only have an approximate line from a summary,
+ * diagnostic, or previously edited file. A unique file-wide occurrence is safe
+ * to recover. Multiple occurrences remain an error: silently choosing one
+ * would send plausible-looking requests for the wrong declaration.
+ */
+export async function resolveSymbolPosition(
+	filePath: string,
+	line: number,
+	symbolSpec?: string,
+): Promise<SymbolPosition> {
 	const lineNumber = Math.max(1, line);
 	try {
 		const fileText = await readTextFromDisk(filePath);
 		const lines = fileText.split("\n");
 		const targetLine = lines[lineNumber - 1] ?? "";
 		if (!symbolSpec) {
-			return firstNonWhitespaceColumn(targetLine);
+			return { line: lineNumber, character: firstNonWhitespaceColumn(targetLine), recovered: false };
 		}
 
 		const { symbol, occurrence } = parseSymbolSpec(symbolSpec);
 		const exactIndexes = findSymbolMatchIndexes(targetLine, symbol);
-		const fallbackIndexes = exactIndexes.length > 0 ? exactIndexes : findSymbolMatchIndexes(targetLine, symbol, true);
-		if (fallbackIndexes.length === 0) {
+		const targetIndexes = exactIndexes.length > 0 ? exactIndexes : findSymbolMatchIndexes(targetLine, symbol, true);
+		if (targetIndexes.length > 0) {
+			if (occurrence > targetIndexes.length) {
+				throw new Error(
+					`Symbol "${symbol}" occurrence ${occurrence} is out of bounds on line ${lineNumber} (found ${targetIndexes.length})`,
+				);
+			}
+			return { line: lineNumber, character: targetIndexes[occurrence - 1], recovered: false };
+		}
+
+		// `symbol#N` explicitly selects one occurrence on the supplied line.
+		// A file-wide repair would change that meaning, so leave it strict.
+		if (symbol !== symbolSpec) {
 			throw new Error(`Symbol "${symbol}" not found on line ${lineNumber}`);
 		}
-		if (occurrence > fallbackIndexes.length) {
-			throw new Error(
-				`Symbol "${symbol}" occurrence ${occurrence} is out of bounds on line ${lineNumber} (found ${fallbackIndexes.length})`,
-			);
+
+		const collect = (caseInsensitive: boolean): Array<{ line: number; character: number }> => {
+			const matches: Array<{ line: number; character: number }> = [];
+			for (let index = 0; index < lines.length; index++) {
+				for (const character of findSymbolMatchIndexes(lines[index] ?? "", symbol, caseInsensitive)) {
+					matches.push({ line: index + 1, character });
+				}
+			}
+			return matches;
+		};
+		const exactMatches = collect(false);
+		const matches = exactMatches.length > 0 ? exactMatches : collect(true);
+		if (matches.length === 1) {
+			return { ...matches[0], recovered: true };
 		}
-		return fallbackIndexes[occurrence - 1];
+		if (matches.length === 0) {
+			throw new Error(`Symbol "${symbol}" not found on line ${lineNumber}`);
+		}
+		throw new AmbiguousSymbolPositionError(symbol, lineNumber, matches);
 	} catch (error) {
 		if (isEnoent(error)) {
 			throw new Error(`File not found: ${filePath}`);

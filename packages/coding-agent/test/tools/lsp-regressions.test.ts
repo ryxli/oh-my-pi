@@ -42,9 +42,10 @@ import {
 	hasGlobPattern,
 	readLocationContext,
 	resolveDiagnosticTargets,
-	resolveSymbolColumn,
+	resolveSymbolPosition,
 } from "@oh-my-pi/pi-coding-agent/lsp/utils";
 import { fileToUri, uriToFile } from "@oh-my-pi/pi-coding-agent/lsp/uri";
+import { resolveLspWorkspaceRoot } from "@oh-my-pi/pi-coding-agent/lsp/workspace";
 import { initTheme } from "@oh-my-pi/pi-coding-agent/ui/theme/service";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { ToolAbortError } from "@oh-my-pi/pi-coding-agent/tools/tool-errors";
@@ -562,7 +563,7 @@ describe("lsp regressions", () => {
 		{
 			when: "resolving a symbol",
 			swap: false,
-			run: (_client: LspClient, fifo: string) => resolveSymbolColumn(fifo, 1),
+			run: (_client: LspClient, fifo: string) => resolveSymbolPosition(fifo, 1),
 		},
 		{ when: "reconciling an open document swapped for it", swap: true, run: lspClient.reconcileFileFromDisk },
 		{ when: "refreshing an open document swapped for it", swap: true, run: lspClient.refreshFile },
@@ -969,12 +970,12 @@ describe("lsp regressions", () => {
 	it("resolves the requested symbol occurrence on a line and rejects missing or out-of-bounds ones", async () => {
 		const filePath = path.join(cwd, "symbol.ts");
 		await Bun.write(filePath, "foo(bar(foo));\n");
-		expect(await resolveSymbolColumn(filePath, 1, "foo")).toBe(0);
-		expect(await resolveSymbolColumn(filePath, 1, "foo#2")).toBe(8);
-		await expect(resolveSymbolColumn(filePath, 1, "nonexistent_symbol")).rejects.toThrow(
+		expect(await resolveSymbolPosition(filePath, 1, "foo")).toEqual({ line: 1, character: 0, recovered: false });
+		expect(await resolveSymbolPosition(filePath, 1, "foo#2")).toEqual({ line: 1, character: 8, recovered: false });
+		await expect(resolveSymbolPosition(filePath, 1, "nonexistent_symbol")).rejects.toThrow(
 			'Symbol "nonexistent_symbol" not found on line 1',
 		);
-		await expect(resolveSymbolColumn(filePath, 1, "foo#3")).rejects.toThrow(
+		await expect(resolveSymbolPosition(filePath, 1, "foo#3")).rejects.toThrow(
 			'Symbol "foo" occurrence 3 is out of bounds on line 1 (found 2)',
 		);
 	});
@@ -1010,6 +1011,76 @@ describe("lsp regressions", () => {
 		const references = await runLsp({ action: "references", file: filePath, line, symbol: "freezeCoupon" });
 		expect(references).toContain("Found 1 reference(s)");
 		expect(references).toContain("Example.java:5");
+	});
+
+	it("returns the recovered line together with its column", async () => {
+		const filePath = path.join(cwd, "symbol.ts");
+		await Bun.write(filePath, "\n  uniqueSymbol();\n");
+		expect(await resolveSymbolPosition(filePath, 1, "uniqueSymbol")).toEqual({
+			line: 2,
+			character: 2,
+			recovered: true,
+		});
+		await expect(resolveSymbolPosition(filePath, 1, "uniqueSymbol#1")).rejects.toThrow("not found on line 1");
+		await Bun.write(filePath, "\n  uniqueSymbol();\nuniqueSymbol();\n");
+		await expect(resolveSymbolPosition(filePath, 1, "uniqueSymbol")).rejects.toThrow("found 2 occurrences");
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"routes a relative path past a root where it escapes through a symlink",
+		async () => {
+			const rootA = path.join(cwd, "a");
+			const rootB = path.join(cwd, "b");
+			const outside = path.join(cwd, "outside");
+			fs.mkdirSync(rootA);
+			fs.mkdirSync(path.join(rootB, "src"), { recursive: true });
+			fs.mkdirSync(outside);
+			fs.symlinkSync(outside, path.join(rootA, "src"));
+			fs.writeFileSync(path.join(rootB, "src", "example.ts"), "");
+			expect(await resolveLspWorkspaceRoot([rootA, rootB], { file: "src/example.ts" })).toBe(rootB);
+			await expect(
+				resolveLspWorkspaceRoot([rootA, rootB], { workspace: rootA, file: "src/example.ts" }),
+			).rejects.toThrow("outside workspace root");
+		},
+	);
+
+	it("routes a lookup to its added root and repairs a stale line from document symbols", async () => {
+		const root = path.join(cwd, "added");
+		const file = "target.ts";
+		await Bun.write(path.join(root, file), "// hint\nconst target = 1;\ntarget;\n");
+		const server = fakeServer({ documentSymbolProvider: true, hoverProvider: true }, (request, srv) => {
+			if (request.method === "textDocument/documentSymbol") {
+				const range = { start: { line: 1, character: 6 }, end: { line: 1, character: 12 } };
+				srv.reply(request, [{ name: "target", kind: 13, range, selectionRange: range }]);
+			} else if (request.method === "textDocument/hover") {
+				srv.reply(request, { contents: "target declaration" });
+			}
+		});
+		useServers({ "fake-lsp": FAKE_TS });
+		const tool = new LspTool({ ...makeLspSession(cwd), additionalDirectories: [root] });
+
+		const result = await tool.execute("lsp", { action: "hover", file, line: 1, symbol: "target" });
+
+		expect(result.details?.request?.workspace).toBe(root);
+		expect(textResult(result)).toContain("target declaration");
+		expect(server.messages("textDocument/hover")[0]?.params).toMatchObject({
+			textDocument: { uri: fileToUri(path.join(root, file)) },
+			position: { line: 1, character: 6 },
+		});
+	});
+
+	it("requires a workspace for a diagnostic batch, not an existing path containing brackets", async () => {
+		const root = path.join(cwd, "added");
+		const file = "src/[item]/page.ts";
+		await Bun.write(path.join(root, file), "");
+		const roots = [cwd, root];
+		expect(await resolveLspWorkspaceRoot(roots, { action: "diagnostics", file })).toBe(root);
+		await expect(resolveLspWorkspaceRoot(roots, { action: "diagnostics", file: "a.ts;src/**/*.ts" })).rejects.toThrow(
+			"workspace is required",
+		);
+		expect(
+			await resolveLspWorkspaceRoot(roots, { action: "diagnostics", file: "a.ts;src/**/*.ts", workspace: "added" }),
+		).toBe(root);
 	});
 
 	it("filters and deduplicates workspace symbols by query", () => {
@@ -2820,8 +2891,8 @@ describe("lsp regressions", () => {
 		// `$store` must match the standalone occurrence (col 16), not the substring inside `bar$store` (col 7).
 		const filePath = path.join(cwd, "store.ts");
 		await Bun.write(filePath, "let bar$store = $store + 1;\n");
-		expect(await resolveSymbolColumn(filePath, 1, "$store")).toBe(16);
-		expect(await resolveSymbolColumn(filePath, 1, "bar$store")).toBe(4);
+		expect((await resolveSymbolPosition(filePath, 1, "$store")).character).toBe(16);
+		expect((await resolveSymbolPosition(filePath, 1, "bar$store")).character).toBe(4);
 	});
 
 	it("applies a create op followed by a text edit for the same URI in declared order", async () => {
@@ -3200,7 +3271,7 @@ describe("lsp regressions", () => {
 		const client = { proc: { kill: vi.fn() }, config: server, openFiles: new Map() } as unknown as LspClient;
 		const getClient = vi.spyOn(lspClient, "getOrCreateClient").mockResolvedValue(client);
 		vi.spyOn(lspClient, "sendNotification").mockResolvedValue(undefined);
-		vi.spyOn(lspClient, "getActiveClients").mockReturnValue([]);
+		vi.spyOn(lspClient, "getActiveOrPendingClient").mockResolvedValue(undefined);
 
 		expect(await runLsp({ action: "status" })).toContain("No language servers configured for this project");
 		// A second status hits the cache, so the counts below measure invalidation, not a missing cache.
@@ -3217,19 +3288,18 @@ describe("lsp regressions", () => {
 		expect(loadConfigSpy).toHaveBeenCalledTimes(3);
 	});
 
-	it("status distinguishes configured servers from started clients", async () => {
-		// Claiming rust-analyzer 'active' when only tsls was ever spawned was the original bug.
-		useServers({
-			"rust-analyzer": { command: "rust-analyzer", fileTypes: [".rs"], rootMarkers: ["Cargo.toml"] },
-			"typescript-language-server": { command: "typescript-language-server", fileTypes: [".ts"], rootMarkers: [] },
-		});
-		vi.spyOn(lspClient, "getActiveClients").mockReturnValue([
-			{ name: "typescript-language-server", status: "ready", fileTypes: [".ts"] },
-		]);
+	it("status distinguishes the same server started in one root from configured in another", async () => {
+		const added = path.join(cwd, "other-root");
+		await fsp.mkdir(added);
+		useServers({ "fake-lsp": FAKE_TS });
+		vi.spyOn(lspClient, "getActiveOrPendingClient").mockImplementation(async (_config, root) =>
+			root === added ? ({ status: "ready", activeProgressTokens: new Map(), proc: {} } as LspClient) : undefined,
+		);
 
-		const output = await runLsp({ action: "status" }, process.cwd());
-		expect(output).toContain("rust-analyzer (configured, not started)");
-		expect(output).toContain("typescript-language-server (ready)");
+		const tool = new LspTool({ ...makeLspSession(cwd), additionalDirectories: [added] });
+		const result = await tool.execute("lsp", { action: "status" });
+		expect(textResult(result)).toContain(`Workspace: ${cwd}\n  Language servers: fake-lsp (configured, not started)`);
+		expect(textResult(result)).toContain(`Workspace: ${added}\n  Language servers: fake-lsp (ready)`);
 	});
 
 	it.skipIf(process.platform === "win32")("status reports a rustup proxy missing the component", async () => {
@@ -3246,7 +3316,7 @@ describe("lsp regressions", () => {
 			useServers({
 				"rust-analyzer": { ...FAKE_TS, command: "rust-analyzer", resolvedCommand: proxy, fileTypes: [".rs"] },
 			});
-			vi.spyOn(lspClient, "getActiveClients").mockReturnValue([]);
+			vi.spyOn(lspClient, "getActiveOrPendingClient").mockResolvedValue(undefined);
 			expect(await runLsp({ action: "status" })).toContain(
 				"rust-analyzer (unusable: error: Unknown binary 'rust-analyzer'",
 			);
