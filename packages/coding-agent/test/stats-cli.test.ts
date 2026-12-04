@@ -14,15 +14,16 @@ describe("stats dashboard host arguments", () => {
 	it("forwards the real omp stats flags to the dashboard runner", async () => {
 		vi.spyOn(themeService, "initTheme").mockImplementation(() => {});
 		const runStatsCommand = vi.spyOn(statsCli, "runStatsCommand").mockResolvedValue();
-		const command = new Stats(["--host", "::", "--port", "3850"], TEST_CONFIG);
+		const command = new Stats(["--host", "::", "--port", "3850", "--json", "--range", "2d"], TEST_CONFIG);
 
 		await command.run();
 
 		expect(runStatsCommand).toHaveBeenCalledWith({
 			port: 3850,
 			host: "::",
-			json: false,
+			json: true,
 			summary: false,
+			range: "2d",
 		});
 	});
 

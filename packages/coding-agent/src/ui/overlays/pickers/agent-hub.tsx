@@ -316,6 +316,7 @@ export function AgentHub<T extends AgentRecordLike>(
 	let observedById = new Map<string, ObservableSession>();
 	let aggregate: AggregateMetrics = {
 		tokens: 0,
+		cacheReadTokens: 0,
 		requests: 0,
 		tools: 0,
 		cost: 0,
