@@ -6,7 +6,7 @@
  * What changed in the recalled memories since is reported once, as a note
  * delivered with the next prompted turn, instead of rewriting the block. A fresh
  * recall replaces the block only where the transcript asks a new question:
- * another memory store, a context reset, or a branch that edits the first prompt.
+ * another memory store, a context reset, a compaction, or a branch that edits the first prompt.
  */
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it, vi } from "bun:test";
@@ -15,7 +15,7 @@ import { Mnemopi } from "@oh-my-pi/pi-mnemopi";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { HindsightApi } from "@oh-my-pi/pi-coding-agent/hindsight/client";
+import type { HindsightApi, RecallOptions } from "@oh-my-pi/pi-coding-agent/hindsight/client";
 import { type HindsightConfig, loadHindsightConfig } from "@oh-my-pi/pi-coding-agent/hindsight/config";
 import { HindsightSessionState } from "@oh-my-pi/pi-coding-agent/hindsight/state";
 import type { ChainJudge } from "@oh-my-pi/pi-coding-agent/judgment";
@@ -36,6 +36,7 @@ import {
 	setMnemopiSessionState,
 } from "@oh-my-pi/pi-coding-agent/mnemopi/state";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { SessionMemory, type SessionMemoryHost } from "@oh-my-pi/pi-coding-agent/session/session-memory";
 import { clipRecallContent } from "@oh-my-pi/pi-mnemopi";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
@@ -496,14 +497,16 @@ describe("Mnemopi recall across a resume", () => {
 		expect(notice).toBeUndefined();
 	});
 
-	it("recalls afresh after a context reset", async () => {
-		const dir = tempDir();
-		const live = startProcess(dir, newSession(dir));
-		await live.rememberScoped("The deploy host is alpha-7.");
-		await firstTurn(live);
+	it.each(["context reset", "compaction"])("recalls afresh after a %s", async boundary => {
+		const { dir, live } = await recalledTranscript("The deploy host is alpha-7.");
 		await live.rememberScoped("The deploy host moved to beta-9.");
-		live.session.sessionManager.appendResetBoundary();
-		const sessionFile = await writeTranscript(live.session.sessionManager);
+		const manager = live.session.sessionManager;
+		if (boundary === "compaction") {
+			manager.appendCompaction("Discussed the deploy host", undefined, manager.getEntries().at(-1)!.id, 1000);
+		} else {
+			manager.appendResetBoundary();
+		}
+		const sessionFile = await writeTranscript(manager);
 
 		expect((await firstTurn(await resume(dir, sessionFile))).block).toContain("beta-9");
 	});
@@ -873,6 +876,7 @@ describe("Hindsight recall across a resume", () => {
 				"hindsight.apiUrl": "http://localhost:8888",
 				"hindsight.scoping": "global",
 				"hindsight.autoRecall": true,
+				"hindsight.recallContextTurns": 1,
 				"hindsight.mentalModelsEnabled": false,
 			}),
 		),
@@ -891,8 +895,14 @@ describe("Hindsight recall across a resume", () => {
 		bankId: string,
 		memory: string,
 		{ recallTags, ...overrides }: HindsightScope = {},
+		recalls: Array<{ query: string; options?: RecallOptions }> = [],
 	): HindsightSessionState {
-		const client = { recall: async () => ({ results: [{ id: "m", text: memory }] }) } as unknown as HindsightApi;
+		const client = {
+			recall: async (_bankId: string, query: string, options?: RecallOptions) => {
+				recalls.push({ query, options });
+				return { results: [{ id: "m", text: memory }] };
+			},
+		} as unknown as HindsightApi;
 		return new HindsightSessionState({
 			sessionId: sessionManager.getSessionId(),
 			client,
@@ -931,5 +941,92 @@ describe("Hindsight recall across a resume", () => {
 			const state = startHindsight(await SessionManager.open(sessionFile, sessions), bankId, "gamma-3", scope);
 			expect(await hindsightFirstTurn(state)).toContain("gamma-3");
 		}
+	});
+
+	it("recalls afresh after a compaction, searching with the summary's goal under a relevance floor", async () => {
+		const dir = tempDir();
+		const live = startHindsight(newSession(dir), "project", "The deploy host is alpha-7.");
+		expect(await hindsightFirstTurn(live)).toContain("alpha-7");
+		const sessionManager = live.session.sessionManager;
+		await writeTranscript(sessionManager);
+		const goal = "## Goal\nMove the deploy host off alpha-7.";
+		sessionManager.appendCompaction(goal, undefined, sessionManager.getEntries().at(-1)!.id, 1000);
+		await sessionManager.flush();
+
+		const recalls: Array<{ query: string; options?: RecallOptions }> = [];
+		const sessions = dir.join("sessions");
+		const resumed = startHindsight(
+			await SessionManager.open(sessionManager.getSessionFile()!, sessions),
+			"project",
+			"The deploy host moved to beta-9.",
+			{},
+			recalls,
+		);
+		expect(await hindsightFirstTurn(resumed)).toContain("beta-9");
+		expect(recalls).toHaveLength(1);
+		expect(recalls[0].query.startsWith(goal)).toBe(true);
+		expect(recalls[0].query.endsWith(PROMPT)).toBe(true);
+		expect(recalls[0].options?.minScores?.reranker).toBe(0.3);
+
+		sessionManager.appendResetBoundary();
+		await sessionManager.flush();
+		const cleared = startHindsight(
+			await SessionManager.open(sessionManager.getSessionFile()!, sessions),
+			"project",
+			"Current deployment notes",
+			{},
+			recalls,
+		);
+		await hindsightFirstTurn(cleared);
+		expect(recalls[1].query).toBe(PROMPT);
+	});
+
+	it("drops a live session's recall and its promoted prompt at compaction, keeping retain progress", async () => {
+		const dir = tempDir();
+		const state = startHindsight(newSession(dir), "project", "The deploy host is alpha-7.");
+		const prompts: string[][] = [];
+		const refresh = { count: 0 };
+		const host = {
+			settings: Settings.isolated({ "memory.backend": "hindsight" }),
+			getHindsightSessionState: () => state,
+			getMnemopiSessionState: () => undefined,
+			restoreBaseSystemPromptBeforeMemoryPromotion: (prompt: string[]) => prompts.push(prompt),
+			refreshBaseSystemPrompt: async () => {
+				refresh.count++;
+			},
+		} as unknown as SessionMemoryHost;
+		const memory = new SessionMemory(host, {});
+		await hindsightFirstTurn(state);
+		memory.capturePromotionSnapshot(["base"]);
+		state.lastRetainedTurn = 4;
+
+		await memory.resetRecallAfterCompaction();
+
+		expect(state.hasRecalledForFirstTurn).toBe(false);
+		expect(state.lastRecallSnippet).toBeUndefined();
+		expect(prompts).toEqual([["base"]]);
+		expect(refresh.count).toBe(1);
+		expect(state.lastRetainedTurn).toBe(4);
+	});
+
+	it("invalidates a staged recall when compaction commits before the first turn", async () => {
+		const state = startHindsight(newSession(tempDir()), "project", "Stale deployment notes");
+		const refreshBaseSystemPrompt = vi.fn(async () => {});
+		const memory = new SessionMemory(
+			{
+				settings: Settings.isolated({ "memory.backend": "hindsight" }),
+				getHindsightSessionState: () => state,
+				refreshBaseSystemPrompt,
+			} as unknown as SessionMemoryHost,
+			{},
+		);
+		const staged = await state.beforeAgentStartPrompt(PROMPT);
+		expect(staged?.context).toContain("Stale deployment notes");
+
+		await memory.resetRecallAfterCompaction();
+
+		expect(staged?.commit()).toBe(false);
+		expect(state.hasRecalledForFirstTurn).toBe(false);
+		expect(refreshBaseSystemPrompt).not.toHaveBeenCalled();
 	});
 });

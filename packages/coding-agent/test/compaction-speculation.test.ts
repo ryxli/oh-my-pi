@@ -135,6 +135,7 @@ describe("async speculative compaction", () => {
 			buildLiveProviderContext: async (): Promise<Context> => ({ messages: [] }),
 			obfuscateTextForProvider: (text: string | undefined) => text,
 			obfuscatePreparationForProvider: <T>(preparation: T) => preparation,
+			resetMemoryRecall: async () => {},
 			shake: async () => ({ modified: false, tokensRemoved: 0 }),
 			dropImages: async () => ({ removed: 0 }),
 			runRecoveryCompactionWithRollback: async () => ({ continuationScheduled: false }),

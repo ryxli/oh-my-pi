@@ -14,6 +14,7 @@ import {
 	HINDSIGHT_RECALL_MAX_QUERY_TOKENS,
 	type HindsightMessage,
 	prepareRetentionTranscript,
+	prependRecallSummary,
 	sliceLastTurnsByUserBoundary,
 	truncateRecallQuery,
 } from "./content";
@@ -39,6 +40,12 @@ const RETAIN_FLUSH_BATCH_SIZE = 16;
 const RETAIN_FLUSH_INTERVAL_MS = 5_000;
 const RETAIN_RETRY_MAX_MS = 30 * 60 * 1000;
 const MENTAL_MODEL_LOAD_TIMED_OUT = Symbol("mental-model-load-timed-out");
+/**
+ * Reranker floor (0-1) for memories injected without being asked. Measured 2026-10-23 on 40 real
+ * session openers: 70% of recalled memories scored under 0.05 and clearly relevant ones 0.6-0.999;
+ * at 0.3 three in four sessions inject nothing instead of ~15 unrelated memories.
+ */
+const AUTO_RECALL_MIN_RERANKER_SCORE = 0.3;
 
 /**
  * Transcript retain requests: `auto` after a turn once `retainEveryNTurns` new turns
@@ -386,14 +393,19 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 	}
 
 	resetConversationTracking(): void {
-		this.#recallGeneration++;
+		this.resetRecall();
 		this.lastRetainedTurn = 0;
-		this.hasRecalledForFirstTurn = false;
-		this.lastRecallSnippet = undefined;
 		this.#lastRetainedMessageIndex = 0;
 		this.#cachedTranscript = "";
 		this.#lastRetainedPrefixKey = "";
 		this.#turnsAtTrackingStart = this.#currentUserTurns();
+	}
+
+	/** Forget the recall made for the conversation so far; the next prompt recalls again. */
+	resetRecall(): void {
+		this.#recallGeneration++;
+		this.hasRecalledForFirstTurn = false;
+		this.lastRecallSnippet = undefined;
 	}
 
 	/**
@@ -434,6 +446,7 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 				types: this.config.recallTypes.length > 0 ? this.config.recallTypes : undefined,
 				tags: this.recallTags,
 				tagsMatch: this.recallTagsMatch,
+				minScores: { reranker: AUTO_RECALL_MIN_RERANKER_SCORE },
 				signal,
 			});
 			if (signal?.aborted) return { context: null, ok: false };
@@ -752,13 +765,15 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 		const history = extractMessages(this.session.sessionManager.getEntries());
 		const queryMessages = [...history, { role: "user" as const, content: latestPrompt }];
 		const query = composeRecallQuery(latestPrompt, queryMessages, this.config.recallContextTurns);
-		const truncated = truncateRecallQuery(
-			query,
-			latestPrompt,
-			this.config.recallMaxQueryChars,
-			HINDSIGHT_RECALL_MAX_QUERY_TOKENS,
-		);
-		const { context, ok } = await this.recallForContext(truncated, signal);
+		const maxChars = this.config.recallMaxQueryChars;
+		const truncated = truncateRecallQuery(query, latestPrompt, maxChars, HINDSIGHT_RECALL_MAX_QUERY_TOKENS);
+		// A short follow-up after compaction needs the summary's goal as query context.
+		const boundary = this.session.sessionManager
+			.getBranch()
+			.findLast(entry => entry.type === "compaction" || entry.type === "reset_boundary");
+		const recallQuery =
+			boundary?.type === "compaction" ? prependRecallSummary(truncated, boundary.summary, maxChars) : truncated;
+		const { context, ok } = await this.recallForContext(recallQuery, signal);
 		// A cancelled turn sends nothing, so the next prompt is still the first turn.
 		if (signal?.aborted) return undefined;
 		// A failed recall still consumes the first turn: a later success would change the cached system prompt (#21424).
