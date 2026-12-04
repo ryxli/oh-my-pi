@@ -41,11 +41,18 @@ import { type ExecutorOptions, runSubprocess } from "@oh-my-pi/pi-coding-agent/t
 import { createPersistedSubagentReviverFactory } from "@oh-my-pi/pi-coding-agent/task/persisted-revive";
 import { spawnRootSessionId } from "@oh-my-pi/pi-coding-agent/task/root-session";
 import { effortCeilingFor } from "@oh-my-pi/pi-coding-agent/thinking/levels";
-import { __resetDirsFromEnvForTests, removeSyncWithRetries, removeWithRetries, setAgentDir } from "@oh-my-pi/pi-utils";
+import {
+	__resetDirsFromEnvForTests,
+	removeSyncWithRetries,
+	removeWithRetries,
+	setAgentDir,
+	TempDir,
+} from "@oh-my-pi/pi-utils";
 import { manyToolName } from "../fixtures/many-tools-mcp";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { localSession } from "../helpers/local-session";
 import {
+	assistantText,
 	bundledModel,
 	executorOptions,
 	fakeModelRegistry,
@@ -75,6 +82,82 @@ function preloaded(extensionPath: string, toolPath: string) {
 	];
 	return { preloadedExtensionPaths, preloadedPreparedExtensions, preloadedCustomToolPaths };
 }
+
+describe("runSubprocess execute mode", () => {
+	it.each([1, 2, 0])("enforces declared writes with one correction turn (write on turn %s)", async writeOnTurn => {
+		using tempDir = TempDir.createSync("@omp-execute-write-");
+		const fake = fakeSession({
+			onPrompt: async (handle, turn) => {
+				if (turn === writeOnTurn) await Bun.write(path.join(tempDir.path(), "output.txt"), "completed");
+				handle.emit(yieldEnd());
+			},
+		});
+		const { result, forwarded } = await spawnWith(
+			{ cwd: tempDir.path(), mode: "execute", writes: ["output.txt"], outputSchema: {} },
+			fake,
+		);
+		const turns = fake.prompts.length;
+		expect(forwarded?.requireYieldTool).toBe(true);
+		expect(turns).toBe(writeOnTurn === 1 ? 1 : 2);
+		expect(result.exitCode).toBe(writeOnTurn === 0 ? 1 : 0);
+		if (writeOnTurn === 0) expect(result.error).toContain("without changing a declared write target");
+	});
+
+	it.each([
+		{ writeOnTurn: 1, reportCorrection: true },
+		{ writeOnTurn: 2, reportCorrection: true },
+		{ writeOnTurn: 0, reportCorrection: true },
+		{ writeOnTurn: 2, reportCorrection: false },
+		{ writeOnTurn: 3, reportCorrection: true, budgetStop: true },
+	])(
+		"enforces plain-text execute writes (write on turn $writeOnTurn, correction report $reportCorrection)",
+		async ({ writeOnTurn, reportCorrection, budgetStop = false }) => {
+			using tempDir = TempDir.createSync("@omp-execute-prose-");
+			const fake = fakeSession({
+				tools: ["read"],
+				onPrompt: async (handle, turn) => {
+					if (turn === writeOnTurn) await Bun.write(path.join(tempDir.path(), "output.txt"), "completed");
+					const message =
+						turn === 2 && !reportCorrection
+							? { ...assistantText(""), content: [] }
+							: assistantText(`Report ${turn}`);
+					const requests = budgetStop && (turn === 1 || turn === 3) ? 3 : 1;
+					for (let request = 0; request < requests; request++) handle.say(message);
+				},
+			});
+			const { result, forwarded } = await spawnWith(
+				{
+					cwd: tempDir.path(),
+					mode: "execute",
+					writes: ["output.txt"],
+					settings: Settings.isolated({
+						"task.softRequestBudget": budgetStop ? 2 : 0,
+						"task.softRequestBudgetNotice": false,
+					}),
+				},
+				fake,
+			);
+			const turns = fake.prompts.length;
+			expect(forwarded?.requireYieldTool).toBe(false);
+			expect(turns).toBe(writeOnTurn === 1 ? 1 : budgetStop ? 3 : 2);
+			expect(result.exitCode).toBe(writeOnTurn === 0 || !reportCorrection ? 1 : 0);
+			if (writeOnTurn === 0) expect(result.error).toContain("without changing a declared write target");
+			else if (reportCorrection) expect(result.output).toBe(`Report ${turns}`);
+			else expect(result.output).not.toContain("Report 1");
+		},
+	);
+
+	it("rejects execute targets outside the workspace before starting a session", async () => {
+		using tempDir = TempDir.createSync("@omp-execute-path-");
+		const spy = vi.spyOn(sdkModule, "createAgentSession");
+		const result = await runSubprocess(
+			executorOptions({ cwd: tempDir.path(), mode: "execute", writes: ["../outside.txt"] }),
+		);
+		expect(result.exitCode).toBe(1);
+		expect(result.error).toContain("outside the child workspace");
+		expect(spy).not.toHaveBeenCalled();
+	});
+});
 
 describe("runSubprocess parent-discovery pass-through (issue #2190)", () => {
 	it("forwards rules, extension policy, preloaded sources, and the credential resolver by identity", async () => {

@@ -88,6 +88,10 @@ export interface TaskItem {
 	steps?: string[];
 	/** How open-ended the work is; required by the schema and the child's sole `auto` thinking classification input. */
 	solutionSpace?: string;
+	/** Frozen execution requires a declared workspace-relative file target. */
+	mode?: "execute";
+	/** Files an execute task can change to satisfy the completion guard. */
+	writes?: string[];
 	/** Per-spawn thinking effort: lowest/middle/highest level the resolved model supports. Overrides the agent's default selector (e.g. `auto`). */
 	effort?: "lo" | "med" | "hi";
 	/** Caller-provided output schema; its presence overrides the selected agent's schema. */
@@ -119,6 +123,10 @@ export interface TaskParams {
 	steps?: string[];
 	/** How open-ended the work is (flat form); see {@link TaskItem.solutionSpace}. */
 	solutionSpace?: string;
+	/** See {@link TaskItem.mode}. */
+	mode?: "execute";
+	/** See {@link TaskItem.writes}. */
+	writes?: string[];
 	/** Per-spawn thinking effort (flat form): lowest/middle/highest level the resolved model supports. */
 	effort?: "lo" | "med" | "hi";
 	/** Caller-provided output schema; its presence overrides the selected agent's schema. */

@@ -80,6 +80,7 @@ BLOCKING agents return inline.
 
 Shared edits need one integration owner; give each task its files{% if not batchEnabled %} and interfaces{% endif %}.
 Tasks NEVER run full builds or whole test suites mid-flight; you run those once at the join. A check scoped to the task's own files that finishes in seconds is fine.
+For a settled mutating contract, use `mode: "execute"` with non-empty workspace-relative `writes`. Completion requires a declared file change. If no target changed, OMP asks for one correction before failing the task. Do not use this mode for research or review.
 
 # Available Agents
 {% if spawningDisabled %}Agent spawning is currently disabled.
