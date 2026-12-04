@@ -72,7 +72,7 @@ describe("memory thread service", () => {
 	it("routes a worker Hindsight alias's retains, bank confirmation, and recalls through main's client and bank set", async () => {
 		const client = new HindsightApi({ baseUrl: "http://hindsight.invalid" });
 		const createBank = vi.spyOn(client, "createBank").mockResolvedValue({});
-		const retainBatch = vi.spyOn(client, "retainBatch").mockResolvedValue({});
+		const sendOutboxBatch = vi.spyOn(client, "sendOutboxBatch").mockResolvedValue({});
 		const recall = vi
 			.spyOn(client, "recall")
 			.mockResolvedValue({ results: [{ id: "m1", text: "the deploy host is alpha-7" }] });
@@ -90,7 +90,7 @@ describe("memory thread service", () => {
 		});
 		parent.lastRecallSnippet = "<memories>parent recall</memories>";
 
-		const report = await probe.hindsightChild(parent, "worker fact", "deploy host");
+		const report = await probe.hindsightChild(parent, `worker fact ghp_${"a".repeat(30)}`, "deploy host");
 
 		expect(report).toMatchObject({
 			aliasesRemoteParent: true,
@@ -103,13 +103,12 @@ describe("memory thread service", () => {
 		expect(createBank.mock.calls[0]?.[0]).toBe("main-bank");
 		expect([...banksSet]).toEqual(["main-bank"]);
 		// The alias's queued retain landed on main's client, tagged and attributed like an in-process alias.
-		expect(retainBatch).toHaveBeenCalledTimes(1);
-		const [bankId, items, options] = retainBatch.mock.calls[0] ?? [];
+		expect(sendOutboxBatch).toHaveBeenCalledTimes(1);
+		const [bankId, items] = sendOutboxBatch.mock.calls[0] ?? [];
 		expect(bankId).toBe("main-bank");
-		expect(options).toEqual({ async: true });
 		expect(items).toHaveLength(1);
 		expect(items?.[0]).toMatchObject({
-			content: "worker fact",
+			content: "worker fact [REDACTED]",
 			context: "from worker",
 			tags: ["project:alpha"],
 			metadata: { session_id: report.childSessionId },

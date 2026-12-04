@@ -44,7 +44,8 @@ beforeEach(() => {
 		port: 0,
 		async fetch(request) {
 			if (request.method === "PUT") return Response.json({});
-			const body = (await request.json()) as { items: WireItem[] };
+			const body = (await request.json()) as { items: WireItem[]; async?: boolean };
+			expect(body.async).toBe(true);
 			requests.push(body.items);
 			onRequest?.();
 			if (gate) await gate;
@@ -179,9 +180,10 @@ async function refusals(...contents: string[]) {
 
 describe("Hindsight retain outbox", () => {
 	it("persists a sanitized private event before acknowledging, without contacting the API", async () => {
-		const { tool } = fixture({ "hindsight.apiToken": "test-sensitive-bearer" });
+		const { tool, drain } = fixture({ "hindsight.apiToken": "test-sensitive-bearer" });
+		const token = `ghp_${"a".repeat(30)}`;
 		const result = await tool.execute("call-1", {
-			items: [{ content: "A fact\u001b[31m with test-sensitive-bearer", context: "review" }],
+			items: [{ content: "A fact\u001b[31m with test-sensitive-bearer", context: `Review ${token}` }],
 		});
 		expect(result.content[0]).toEqual({ type: "text", text: "1 memory queued." });
 		expect(requests).toHaveLength(0);
@@ -189,10 +191,14 @@ describe("Hindsight retain outbox", () => {
 		const raw = await Bun.file(file).text();
 		expect(raw).not.toContain("\u001b");
 		expect(raw).not.toContain("test-sensitive-bearer");
+		expect(raw).not.toContain(token);
 		if (process.platform !== "win32") {
 			expect((await fs.stat(path.dirname(file))).mode & 0o777).toBe(0o700);
 			expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
 		}
+		await drain();
+		expect(accepted).toHaveLength(1);
+		expect(accepted[0]).toMatchObject({ content: "A fact with [REDACTED]", context: "Review [REDACTED]" });
 	});
 
 	it("keeps a failed delivery and sends it from the next primary session with its document id and time", async () => {
