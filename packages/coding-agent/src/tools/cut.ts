@@ -12,7 +12,7 @@ const cutSchema = type({
 	label: type("string").describe("short scene label"),
 	state: type("string")
 		.array()
-		.describe("authoritative facts and decisions the next scene needs"),
+		.describe("facts and decisions the next scene needs; the harness copies user messages itself"),
 	objective: type("string").describe("next bounded objective"),
 	exit: type("string").describe("condition that completes the objective"),
 	"continue?": type("boolean").describe("automatically start the next scene; defaults to true"),

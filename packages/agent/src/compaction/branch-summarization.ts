@@ -33,6 +33,7 @@ import {
 	serializeConversationForSummary,
 	toolResultSummaryText,
 } from "./utils";
+import { collectUserMessages, upsertUserMessages } from "./user-messages";
 
 // ============================================================================
 // Types
@@ -380,6 +381,7 @@ export async function generateBranchSummary(
 	// Compute file lists and append to summary
 	const { readFiles, modifiedFiles } = snapcompact.computeFileLists(fileOps);
 	summary = snapcompact.upsertFileOperations(summary, readFiles, modifiedFiles, fileOps.read);
+	summary = upsertUserMessages(summary, collectUserMessages(branchMessages));
 
 	return {
 		summary: summary || "No summary generated",

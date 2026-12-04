@@ -22,9 +22,6 @@ Use exactly this structure:
 ## Goal
 [What the user is trying to accomplish]
 
-## Constraints & Preferences
-- [USER <date> "<quote>"] [Constraint or preference] (scope: this task | this session | standing)
-
 ## Progress
 ### Done
 - [x] [Completed tasks with specifics]
