@@ -153,20 +153,22 @@ export const HINDSIGHT_RECALL_MAX_QUERY_TOKENS = 500;
 
 const countRecallTokens = (text: string): number => countTokens(text, Encoding.O200kBase);
 const countRecallChars = (text: string): number => text.length;
-const charPrefix = (text: string, limit: number): string => text.slice(0, limit);
+function charPrefix(text: string, limit: number): string {
+	const last = text.charCodeAt(limit - 1);
+	return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
 
 /** Longest prefix of `text` within `maxTokens`, never ending on half a surrogate pair. */
-function tokenPrefix(text: string, maxTokens: number): string {
-	// Counts grow with length up to whole-word jitter, so bisect; `lo` always fits, `hi` never does.
+function tokenPrefix(text: string, maxTokens: number, count = countRecallTokens): string {
+	// Counts grow with length up to whole-word jitter. Start with an empty fallback.
 	let lo = 0;
 	let hi = text.length;
 	while (hi - lo > 1) {
 		const mid = (lo + hi) >>> 1;
-		if (countRecallTokens(text.slice(0, mid)) <= maxTokens) lo = mid;
+		if (count(charPrefix(text, mid)) <= maxTokens) lo = mid;
 		else hi = mid;
 	}
-	const last = text.charCodeAt(lo - 1);
-	return text.slice(0, last >= 0xd800 && last <= 0xdbff ? lo - 1 : lo);
+	return charPrefix(text, lo);
 }
 
 /**
@@ -180,6 +182,21 @@ export function truncateRecallQuery(query: string, latestQuery: string, maxChars
 			: query;
 	if (maxTokens === undefined || countRecallTokens(bounded) <= maxTokens) return bounded;
 	return trimRecallQuery(bounded, latestQuery, maxTokens, countRecallTokens, tokenPrefix);
+}
+
+/** Prepend as much of the summary's head as fits without dropping any of the bounded query. */
+export function prependRecallSummary(query: string, summary: string, maxChars: number): string {
+	const room = maxChars > 0 ? maxChars - query.length - 2 : summary.length;
+	if (room <= 0) return query;
+	const head = charPrefix(summary, room).trimEnd();
+	if (!head) return query;
+	const suffix = `\n\n${query}`;
+	const count = (prefix: string) => countRecallTokens(prefix + suffix);
+	const bounded =
+		count(head) <= HINDSIGHT_RECALL_MAX_QUERY_TOKENS
+			? head
+			: tokenPrefix(head, HINDSIGHT_RECALL_MAX_QUERY_TOKENS, count);
+	return bounded ? bounded + suffix : query;
 }
 
 /**
