@@ -486,9 +486,11 @@ function branchTranscriptMessages(entries: readonly SessionEntry[], includeThink
  * only the model context, which starts at the latest compaction.
  */
 function liveTranscriptMessages(session: AgentSessionHandle): readonly AgentMessage[] {
-	return isAgentViewSession(session)
+	const messages = isAgentViewSession(session)
 		? session.buildTranscriptSessionContext({ keepInFlightToolCalls: true }).messages
 		: session.messages;
+	const streamMessage = session.agent.state.streamMessage;
+	return streamMessage ? [...messages, streamMessage] : messages;
 }
 
 /**

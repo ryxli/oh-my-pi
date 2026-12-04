@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Model } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { InternalUrlRouter } from "@oh-my-pi/pi-coding-agent/internal-urls";
@@ -29,12 +29,17 @@ import { cfgCompactionExperimentalContextManagement } from "@oh-my-pi/pi-coding-
 import { resourceText } from "../helpers/resource-text";
 import { journalEntries, readText, sessionJsonl, userMessage } from "../helpers/ucodingagen8";
 
-function registerLive(id = "HubAgent", messages: unknown[] = [], kind: "sub" | "advisor" = "sub") {
+function registerLive(
+	id = "HubAgent",
+	messages: unknown[] = [],
+	kind: "sub" | "advisor" = "sub",
+	streamMessage?: AssistantMessage,
+) {
 	AgentRegistry.global().register({
 		id,
 		displayName: kind === "sub" ? "task" : kind,
 		kind,
-		session: { messages } as unknown as AgentSession,
+		session: { messages, agent: { state: { streamMessage } } } as unknown as AgentSession,
 		status: kind === "sub" ? "idle" : "parked",
 	});
 }
@@ -45,7 +50,11 @@ function registerRoot(sessionFile: string, status: "idle" | "running", artifacts
 		displayName: "main",
 		kind: "main",
 		session: artifactsDir
-			? ({ messages: [], sessionManager: { getArtifactsDir: () => artifactsDir } } as unknown as AgentSession)
+			? ({
+					messages: [],
+					agent: { state: {} },
+					sessionManager: { getArtifactsDir: () => artifactsDir },
+				} as unknown as AgentSession)
 			: null,
 		sessionFile,
 		status,
@@ -213,6 +222,7 @@ describe("history:// protocol", () => {
 			kind: "sub",
 			session: {
 				messages: [userMessage("unsaved worker")],
+				agent: { state: {} },
 				sessionManager: SessionManager.inMemory(tmp.path()),
 			} as unknown as AgentSession,
 			status: "idle",
@@ -241,6 +251,16 @@ describe("history:// protocol", () => {
 		const progress = await InternalUrlRouter.instance().resolve("agent://Worker", context);
 		expect(progress.content).toContain("parked reply");
 		expect(progress.content).not.toContain("foreign live worker");
+	});
+
+	it("history://<id> includes the current streaming reply without appending it to committed messages", async () => {
+		const messages = [userMessage("live question")];
+		registerLive("HubAgent", messages, "sub", assistant([{ type: "text", text: "streaming reply" }]));
+
+		const resource = await InternalUrlRouter.instance().resolve("history://HubAgent");
+
+		expect(resource.content).toContain("assistant: streaming reply");
+		expect(messages).toHaveLength(1);
 	});
 
 	it("history://<id> can select a turn and explicitly include thinking", async () => {
@@ -284,6 +304,7 @@ describe("history:// protocol", () => {
 			kind: "sub",
 			session: {
 				messages: buildSessionContext(entries).messages,
+				agent: { state: { streamMessage: assistant([{ type: "text", text: "live partial reply" }]) } },
 				activeToolExecutionUpdates: () => [],
 				buildTranscriptSessionContext: () =>
 					buildSessionContext(entries, undefined, undefined, { transcript: true }),
@@ -312,6 +333,7 @@ describe("history:// protocol", () => {
 			expect(last).toContain("turn 2 of 2");
 			expect(last).toContain("second ask");
 			expect(last).toContain("reply after compaction");
+			expect(last.includes("live partial reply")).toBe(id === "Live");
 			expect(last).not.toContain("first ask");
 		}
 	});
