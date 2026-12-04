@@ -7,12 +7,15 @@ import {
 	hasSubstantiveContent,
 	prepareEmbeddableRetentionTranscript,
 	prepareRetentionTranscript,
+	prependRecallSummary,
+	prepareSubagentReport,
 	prepareUserRetentionTranscript,
 	sliceLastTurnsByUserBoundary,
 	stripMemoryTags,
 	stripRetentionProtocolMarkers,
 	truncateRecallQuery,
 } from "@oh-my-pi/pi-coding-agent/hindsight/content";
+import { countTokens, Encoding } from "@oh-my-pi/pi-natives";
 
 const turn =
 	(role: HindsightMessage["role"]) =>
@@ -20,6 +23,28 @@ const turn =
 const [user, assistant] = [turn("user"), turn("assistant")];
 const TS = "2026-08-17T10:00:00.000Z";
 const RECALLED = "<memories>\n- recalled fact about user\n</memories>\nuser-real-question-here";
+
+describe("subagent report content", () => {
+	it("frames the report without altering its internal text", () => {
+		expect(
+			prepareSubagentReport({
+				agentId: "Parent.Child",
+				agentName: "scout",
+				description: "Inspect memory\nwrites",
+				report: " \n# Findings\n\n<memories>quoted evidence</memories>\n  exact spacing\n ",
+			}),
+		).toBe(
+			"Subagent Parent.Child (scout): Inspect memory writes\n\n# Findings\n\n<memories>quoted evidence</memories>\n  exact spacing",
+		);
+	});
+
+	it("omits an absent description and ignores blank reports", () => {
+		expect(prepareSubagentReport({ agentId: "Scout", agentName: "scout", report: "report" })).toBe(
+			"Subagent Scout (scout)\n\nreport",
+		);
+		expect(prepareSubagentReport({ agentId: "Scout", agentName: "scout", report: " \n\t" })).toBe("");
+	});
+});
 
 describe("recall query", () => {
 	it("composeRecallQuery prepends tag-stripped prior context only past one turn, without the trailing repeat", () => {
@@ -83,6 +108,21 @@ describe("truncateRecallQuery token cap", () => {
 	it("keeps a query that is exactly at the server's token limit", () => {
 		const prompt = "中".repeat(500);
 		expect(truncateRecallQuery(prompt, prompt, 800, 500)).toBe(prompt);
+	});
+});
+
+describe("compaction summary recall query", () => {
+	it("prefixes the summary's head within the remaining character budget", () => {
+		expect(prependRecallSummary("Go ahead", "Move the deploy host.", 14)).toBe("Move\n\nGo ahead");
+		expect(prependRecallSummary("Go ahead", "Move the deploy host.", 10)).toBe("Go ahead");
+	});
+
+	it("respects the server's token limit even with no character cap", () => {
+		const latest = "Go ahead";
+		const query = prependRecallSummary(latest, "中".repeat(800), 0);
+		expect(query.startsWith("中")).toBe(true);
+		expect(query.endsWith(`\n\n${latest}`)).toBe(true);
+		expect(countTokens(query, Encoding.O200kBase)).toBeLessThanOrEqual(500);
 	});
 });
 
