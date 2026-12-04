@@ -6675,6 +6675,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 							),
 						);
 						if (!codexPrewarmApiKey) return;
+						session.lifecycleSignal.throwIfAborted();
 						// Load the transport only for an actual Codex prewarm, not unrelated session setup.
 						const { prewarmOpenAICodexResponses } =
 							await import("@oh-my-pi/pi-ai/providers/openai-codex-responses");
@@ -6685,6 +6686,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 							providerSessionState: session.providerSessionState,
 							captureResponseHeaders: extensionRunner.hasHandlers("after_provider_response"),
 							serviceTier,
+							signal: session.lifecycleSignal,
 						});
 					} catch (error) {
 						const errorMessage = error instanceof Error ? error.message : String(error);
