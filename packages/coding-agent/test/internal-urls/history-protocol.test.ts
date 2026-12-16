@@ -26,6 +26,7 @@ import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
 import { TempDir } from "@oh-my-pi/pi-utils";
 
 import { cfgCompactionExperimentalContextManagement } from "@oh-my-pi/pi-coding-agent/session/context-settings";
+import { createAssistantMessage } from "../helpers/agent-session-setup";
 import { resourceText } from "../helpers/resource-text";
 import { journalEntries, readText, sessionJsonl, userMessage } from "../helpers/ucodingagen8";
 
@@ -255,7 +256,7 @@ describe("history:// protocol", () => {
 
 	it("history://<id> includes the current streaming reply without appending it to committed messages", async () => {
 		const messages = [userMessage("live question")];
-		registerLive("HubAgent", messages, "sub", assistant([{ type: "text", text: "streaming reply" }]));
+		registerLive("HubAgent", messages, "sub", createAssistantMessage("streaming reply"));
 
 		const resource = await InternalUrlRouter.instance().resolve("history://HubAgent");
 
@@ -304,7 +305,7 @@ describe("history:// protocol", () => {
 			kind: "sub",
 			session: {
 				messages: buildSessionContext(entries).messages,
-				agent: { state: { streamMessage: assistant([{ type: "text", text: "live partial reply" }]) } },
+				agent: { state: { streamMessage: createAssistantMessage("live partial reply") } },
 				activeToolExecutionUpdates: () => [],
 				buildTranscriptSessionContext: () =>
 					buildSessionContext(entries, undefined, undefined, { transcript: true }),

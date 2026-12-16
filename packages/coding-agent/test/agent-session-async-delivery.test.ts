@@ -1075,11 +1075,11 @@ describe("async result batch messages", () => {
 		manager.register("bash", "scene job", () => job.promise, { id: "scene-job", ownerId: "SceneOwner" });
 		const resetting = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
-		const refreshBase = session.refreshBaseSystemPrompt.bind(session);
-		const refresh = vi.spyOn(session, "refreshBaseSystemPrompt").mockImplementation(async () => {
+		const proposeHeadRefresh = session.proposeHeadRefresh.bind(session);
+		const refresh = vi.spyOn(session, "proposeHeadRefresh").mockImplementation(async commitIf => {
 			resetting.resolve();
 			await release.promise;
-			await refreshBase();
+			await proposeHeadRefresh(commitIf);
 		});
 		session.stageSceneCut({
 			label: "Retain job",
