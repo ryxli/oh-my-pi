@@ -991,7 +991,7 @@ describe("Hindsight recall across a resume", () => {
 			getHindsightSessionState: () => state,
 			getMnemopiSessionState: () => undefined,
 			restoreBaseSystemPromptBeforeMemoryPromotion: (prompt: string[]) => prompts.push(prompt),
-			refreshBaseSystemPrompt: async () => {
+			proposeHeadRefresh: async () => {
 				refresh.count++;
 			},
 		} as unknown as SessionMemoryHost;
@@ -1011,12 +1011,12 @@ describe("Hindsight recall across a resume", () => {
 
 	it("invalidates a staged recall when compaction commits before the first turn", async () => {
 		const state = startHindsight(newSession(tempDir()), "project", "Stale deployment notes");
-		const refreshBaseSystemPrompt = vi.fn(async () => {});
+		const proposeHeadRefresh = vi.fn(async () => {});
 		const memory = new SessionMemory(
 			{
 				settings: Settings.isolated({ "memory.backend": "hindsight" }),
 				getHindsightSessionState: () => state,
-				refreshBaseSystemPrompt,
+				proposeHeadRefresh,
 			} as unknown as SessionMemoryHost,
 			{},
 		);
@@ -1027,6 +1027,6 @@ describe("Hindsight recall across a resume", () => {
 
 		expect(staged?.commit()).toBe(false);
 		expect(state.hasRecalledForFirstTurn).toBe(false);
-		expect(refreshBaseSystemPrompt).not.toHaveBeenCalled();
+		expect(proposeHeadRefresh).not.toHaveBeenCalled();
 	});
 });
