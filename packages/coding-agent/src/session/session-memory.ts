@@ -266,7 +266,7 @@ export class SessionMemory {
 			this.#host.restoreBaseSystemPromptBeforeMemoryPromotion(promoted);
 			this.#baseSystemPromptBeforeMemoryPromotion = undefined;
 		}
-		if (hadRecall || promoted !== undefined) await this.#host.refreshBaseSystemPrompt();
+		if (hadRecall || promoted !== undefined) await this.#host.proposeHeadRefresh();
 	}
 
 	/** Cancel the local rollout-memory startup owned by this session. */
