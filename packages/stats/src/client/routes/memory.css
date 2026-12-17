@@ -1,3 +1,30 @@
+.memory-browser {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 12px;
+	align-items: start;
+}
+
+.memory-browser[data-panel="true"] {
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.memory-browser > section {
+	max-height: 70vh;
+	overflow: auto;
+	overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+	.memory-browser[data-panel="true"] {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.memory-browser[data-panel="true"] > section:first-child {
+		max-height: 35vh;
+	}
+}
+
 .memory-canvas {
 	position: relative;
 	min-width: 0;

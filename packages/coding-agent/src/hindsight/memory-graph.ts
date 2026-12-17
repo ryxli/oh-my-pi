@@ -1,23 +1,30 @@
 import { type } from "@oh-my-pi/omptype";
 import type { StatsMemoryProvider } from "@oh-my-pi/omp-stats";
 import type {
+	MemoryDetailResponse,
 	MemoryFactType,
 	MemoryGraphEdge,
 	MemoryGraphEntity,
 	MemoryGraphFact,
 	MemoryGraphResponse,
+	MemoryRecentResponse,
+	MemoryRecord,
 	MemorySearchResponse,
 } from "@oh-my-pi/omp-stats/shared-types";
 import type { Settings } from "../config/settings";
 import { redactMemorySecrets } from "../memory-backend/redact";
 import { computeBankScope } from "./bank";
-import { createHindsightClient, type HindsightApi } from "./client";
+import { createHindsightClient } from "./client";
 import { isHindsightConfigured, loadHindsightConfig } from "./config";
 import { lastMessageTimestamp } from "./content";
 
 /** Newest units drawn; the canvas stays interactive well past this, the JSON stays a few MB. */
 const MEMORY_GRAPH_LIMIT = 6000;
 const PAGE_SIZE = 1000;
+const RECENT_LIMIT = 30;
+const PREVIEW_CHARS = 500;
+const RELATED_LIMIT = 12;
+const RELATED_MAX_TOKENS = 1024;
 /** Recall token budget for a page search: ~50 memories, about 1.5 s on the local reranker. */
 const SEARCH_MAX_TOKENS = 4096;
 
@@ -38,62 +45,25 @@ const MemoryUnitPage = type({
 	total: "number",
 });
 
-const RecallPage = type({
-	results: type({
-		id: "string",
-		text: "string",
-		"type?": "string | null",
-		"mentioned_at?": "string | null",
-		"document_id?": "string | null",
-		"chunk_id?": "string | null",
-	}).array(),
+const RecallHit = type({
+	id: "string",
+	text: "string",
+	"type?": "string | null",
+	"mentioned_at?": "string | null",
 });
-
-const ChunkPage = type({
-	items: type({ chunk_id: "string", chunk_index: "number", chunk_text: "string" }).array(),
+const RecallPage = type({ results: RecallHit.array() });
+const SelectedUnit = RecallHit.and({
+	"state?": "string",
+	"document_id?": "string | null",
+	"chunk_id?": "string | null",
+	"source_memories?": RecallHit.array().or("null"),
 });
+const SourceChunk = type({ bank_id: "string", document_id: "string", chunk_text: "string" });
 
 const FACT_TYPES: readonly MemoryFactType[] = ["world", "experience", "observation"];
 
 function factTypeOf(raw: string | null | undefined): MemoryFactType {
 	return FACT_TYPES.find(candidate => candidate === raw) ?? "world";
-}
-
-/**
- * When each chunk of the given documents was said: the last message timestamp at or before it,
- * since a long message spans chunks with no marker of their own. Hindsight dates every fact of a
- * retain with its conversation's start (mentioned_at), so without this a fact from a days-long
- * session reads as days old. Measured 2026-10-23: 35 documents, 2.7 MB, 0.1 s for 6,000 facts.
- */
-async function readChunkTimes(
-	client: HindsightApi,
-	bankId: string,
-	documentIds: ReadonlySet<string>,
-): Promise<Map<string, string>> {
-	const times = new Map<string, string>();
-	await Promise.all(
-		[...documentIds].map(async documentId => {
-			const chunks: (typeof ChunkPage.infer)["items"] = [];
-			for (let offset = 0; ; offset += PAGE_SIZE) {
-				const page = ChunkPage.assert(
-					await client.listDocumentChunks(bankId, documentId, { limit: PAGE_SIZE, offset }),
-				);
-				chunks.push(...page.items);
-				if (page.items.length < PAGE_SIZE) break;
-			}
-			chunks.sort((a, b) => a.chunk_index - b.chunk_index);
-			let last: string | undefined;
-			for (const chunk of chunks) {
-				last = lastMessageTimestamp(chunk.chunk_text) ?? last;
-				if (last) times.set(chunk.chunk_id, last);
-			}
-		}),
-	);
-	return times;
-}
-
-function documentIdsOf(units: readonly { document_id?: string | null }[]): Set<string> {
-	return new Set(units.flatMap(unit => (unit.document_id ? [unit.document_id] : [])));
 }
 
 /** Normalized to toISOString form so the page can order times as plain strings; unparseable is unknown. */
@@ -103,11 +73,69 @@ function isoTime(value: string | null | undefined): string | null {
 	return Number.isNaN(time) ? null : new Date(time).toISOString();
 }
 
+function preview(hit: typeof RecallHit.infer): MemoryRecord {
+	return {
+		id: hit.id,
+		factType: factTypeOf(hit.type),
+		text: redactMemorySecrets(hit.text).slice(0, PREVIEW_CHARS),
+		learnedAt: isoTime(hit.mentioned_at),
+	};
+}
+
+function openBank(settings: Settings) {
+	const config = loadHindsightConfig(settings);
+	if (!isHindsightConfigured(config)) return null;
+	const { bankId } = computeBankScope(config, settings.getCwd());
+	return { bankId, client: createHindsightClient(config) };
+}
+
 /** Stats Memory page source over the Hindsight bank the loaded settings select. */
 export function hindsightStatsMemory(loadSettings: () => Promise<Settings>): StatsMemoryProvider {
 	return {
+		recent: async () => readHindsightRecentMemory(await loadSettings()),
+		detail: async id => readHindsightMemoryDetail(await loadSettings(), id),
 		graph: async () => readHindsightMemoryGraph(await loadSettings()),
-		search: async query => searchHindsightMemory(await loadSettings(), query),
+		search: async (query, relatedTo) => searchHindsightMemory(await loadSettings(), query, relatedTo),
+	};
+}
+
+/** A single newest-first page; previews need no provenance or graph data. */
+async function readHindsightRecentMemory(settings: Settings): Promise<MemoryRecentResponse> {
+	const bank = openBank(settings);
+	if (!bank) return { bankId: null, records: [] };
+	const { bankId, client } = bank;
+	const page = MemoryUnitPage.assert(await client.listMemories(bankId, { limit: RECENT_LIMIT, offset: 0 }));
+	return {
+		bankId,
+		records: page.items
+			.slice(0, RECENT_LIMIT)
+			.filter(unit => unit.state === "valid")
+			.map(unit => preview({ ...unit, type: unit.fact_type })),
+	};
+}
+
+/** At most one point read for the memory and one for its source chunk. */
+async function readHindsightMemoryDetail(settings: Settings, id: string): Promise<MemoryDetailResponse | null> {
+	const bank = openBank(settings);
+	if (!bank) return null;
+	const { bankId, client } = bank;
+	const raw = await client.getMemory(bankId, id);
+	if (!raw) return null;
+	const unit = SelectedUnit.assert(raw);
+	if (unit.state === "invalidated") return null;
+	let excerpt: string | null = null;
+	let messageAt: string | null = null;
+	if (unit.document_id && unit.chunk_id) {
+		const chunk = SourceChunk(await client.getChunk(unit.chunk_id));
+		if (!(chunk instanceof type.errors) && chunk.bank_id === bankId && chunk.document_id === unit.document_id) {
+			excerpt = redactMemorySecrets(chunk.chunk_text).slice(0, 1200);
+			messageAt = isoTime(lastMessageTimestamp(chunk.chunk_text));
+		}
+	}
+	return {
+		record: { ...preview(unit), text: redactMemorySecrets(unit.text) },
+		source: unit.document_id ? { documentId: redactMemorySecrets(unit.document_id), excerpt, messageAt } : null,
+		sourceMemories: (unit.source_memories ?? []).slice(0, RELATED_LIMIT).map(preview),
 	};
 }
 
@@ -117,10 +145,9 @@ export function hindsightStatsMemory(loadSettings: () => Promise<Settings>): Sta
  * yields an empty graph rather than an error, so the page can explain setup.
  */
 export async function readHindsightMemoryGraph(settings: Settings): Promise<MemoryGraphResponse> {
-	const config = loadHindsightConfig(settings);
-	if (!isHindsightConfigured(config)) return { bankId: null, totalMemories: 0, limit: 0, nodes: [], edges: [] };
-	const client = createHindsightClient(config);
-	const { bankId } = computeBankScope(config, settings.getCwd());
+	const bank = openBank(settings);
+	if (!bank) return { bankId: null, totalMemories: 0, limit: 0, nodes: [], edges: [] };
+	const { bankId, client } = bank;
 
 	const units: (typeof MemoryUnitPage.infer)["items"] = [];
 	let totalMemories = 0;
@@ -130,7 +157,6 @@ export async function readHindsightMemoryGraph(settings: Settings): Promise<Memo
 		units.push(...page.items.filter(unit => unit.state === "valid"));
 		if (page.items.length < PAGE_SIZE) break;
 	}
-	const chunkTimes = await readChunkTimes(client, bankId, documentIdsOf(units));
 
 	const facts: MemoryGraphFact[] = [];
 	const sources = new Map<string, string[]>();
@@ -142,8 +168,8 @@ export async function readHindsightMemoryGraph(settings: Settings): Promise<Memo
 			id: unit.id,
 			factType: factTypeOf(unit.fact_type),
 			text: redactMemorySecrets(unit.text),
-			learnedAt: isoTime((unit.chunk_id && chunkTimes.get(unit.chunk_id)) || unit.mentioned_at),
-			tags: unit.tags,
+			learnedAt: isoTime(unit.mentioned_at),
+			tags: unit.tags.map(redactMemorySecrets),
 			proofCount: unit.proof_count,
 		});
 		if (unit.source_memory_ids?.length) sources.set(unit.id, unit.source_memory_ids);
@@ -179,20 +205,24 @@ export async function readHindsightMemoryGraph(settings: Settings): Promise<Memo
 	};
 }
 
-/** Ranked recall over the whole bank; uses Hindsight's local embedder and reranker, no LLM. */
-export async function searchHindsightMemory(settings: Settings, query: string): Promise<MemorySearchResponse> {
-	const config = loadHindsightConfig(settings);
-	if (!isHindsightConfigured(config)) return { results: [] };
-	const client = createHindsightClient(config);
-	const { bankId } = computeBankScope(config, settings.getCwd());
-	const recalled = RecallPage.assert(await client.recall(bankId, query, { maxTokens: SEARCH_MAX_TOKENS }));
-	const chunkTimes = await readChunkTimes(client, bankId, documentIdsOf(recalled.results));
-	return {
-		results: recalled.results.map(hit => ({
-			id: hit.id,
-			factType: factTypeOf(hit.type),
-			text: redactMemorySecrets(hit.text),
-			learnedAt: isoTime((hit.chunk_id && chunkTimes.get(hit.chunk_id)) || hit.mentioned_at),
-		})),
-	};
+/** Ranked recall over the whole bank, with a smaller budget for a selected memory's neighborhood. */
+export async function searchHindsightMemory(
+	settings: Settings,
+	query: string,
+	relatedTo?: string,
+): Promise<MemorySearchResponse> {
+	const bank = openBank(settings);
+	if (!bank) return { results: [] };
+	const { bankId, client } = bank;
+	const recalled = RecallPage.assert(
+		await client.recall(
+			bankId,
+			query,
+			relatedTo ? { maxTokens: RELATED_MAX_TOKENS, budget: "low" } : { maxTokens: SEARCH_MAX_TOKENS },
+		),
+	);
+	const hits = relatedTo
+		? recalled.results.filter(hit => hit.id !== relatedTo).slice(0, RELATED_LIMIT)
+		: recalled.results;
+	return { results: hits.map(preview) };
 }

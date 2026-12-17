@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { Settings } from "../src/config/settings";
-import { readHindsightMemoryGraph, searchHindsightMemory } from "../src/hindsight/memory-graph";
+import { hindsightStatsMemory, readHindsightMemoryGraph, searchHindsightMemory } from "../src/hindsight/memory-graph";
 
 const servers: { stop: (force?: boolean) => void }[] = [];
 afterEach(() => {
@@ -33,7 +33,7 @@ describe("readHindsightMemoryGraph", () => {
 				requests.push(`${url.pathname}?offset=${url.searchParams.get("offset")}`);
 				return Response.json({
 					items: [
-						unit("a", { entities: "cluster-a, Slurm" }),
+						unit("a", { entities: "cluster-a, Slurm", document_id: "session-1", chunk_id: "c0" }),
 						unit("b", { entities: "CLUSTER-A", fact_type: "experience" }),
 						unit("gone", { entities: "cluster-a", state: "invalidated" }),
 						unit("obs", {
@@ -81,71 +81,180 @@ describe("readHindsightMemoryGraph", () => {
 		const graph = await readHindsightMemoryGraph(Settings.isolated({ "hindsight.apiUrl": "" }));
 		expect(graph).toEqual({ bankId: null, totalMemories: 0, limit: 0, nodes: [], edges: [] });
 	});
+});
 
-	it("dates each fact by the transcript message it came from, not the conversation's start", async () => {
-		const chunk = (index: number, text: string) => ({ chunk_id: `c${index}`, chunk_index: index, chunk_text: text });
+describe("stats memory browser", () => {
+	it("loads one bounded recent page without fetching source chunks, even when every fact has a chunk", async () => {
+		const requests: string[] = [];
 		const server = Bun.serve({
 			port: 0,
 			fetch(request) {
-				const { pathname } = new URL(request.url);
-				if (pathname.endsWith("/documents/session-1/chunks"))
-					return Response.json({
-						items: [
-							chunk(2, "[role: user]\n[timestamp: 2026-10-23T15:00:00.000Z]\nlater\n[user:end]"),
-							chunk(1, "...the same long assistant message, continued"),
-							chunk(
-								0,
-								"[role: user]\n[timestamp: 2026-10-14T10:00:00.000Z]\nhi\n[user:end]\n[role: assistant]\n[timestamp: 2026-10-14T11:00:00.000Z]\nstart of a long message",
-							),
-						],
-					});
-				const fromSession = (id: string, chunkId: string) =>
-					unit(id, { mentioned_at: "2026-10-14T09:00:00Z", document_id: "session-1", chunk_id: chunkId });
+				const url = new URL(request.url);
+				requests.push(url.pathname + url.search);
+				if (!url.pathname.endsWith("/memories/list")) return new Response(null, { status: 404 });
 				return Response.json({
-					items: [
-						fromSession("early", "c0"),
-						fromSession("continued", "c1"),
-						fromSession("late", "c2"),
-						unit("no-chunk", { mentioned_at: "2026-10-20T08:00:00Z" }),
-						unit("obs", { fact_type: "observation", source_memory_ids: ["early", "late"] }),
-					],
-					total: 5,
+					// Deliberately send more than the requested limit.
+					items: Array.from({ length: 65 }, (_, index) =>
+						unit(`recent-${index}`, {
+							text: "x".repeat(800),
+							document_id: `session-${index}`,
+							chunk_id: `chunk-${index}`,
+							state: index === 2 ? "invalidated" : "valid",
+						}),
+					),
+					total: 5000,
 				});
 			},
 		});
 		servers.push(server);
-		const settings = Settings.isolated({
-			"hindsight.apiUrl": `http://127.0.0.1:${server.port}`,
-			"hindsight.scoping": "global",
-		});
+		const settings = Settings.isolated({ "hindsight.apiUrl": server.url.origin, "hindsight.scoping": "global" });
+		const response = await hindsightStatsMemory(async () => settings).recent();
 
-		const graph = await readHindsightMemoryGraph(settings);
-
-		const learned = Object.fromEntries(
-			graph.nodes.flatMap(node => (node.type === "fact" ? [[node.id, node.learnedAt]] : [])),
-		);
-		expect(learned).toEqual({
-			early: "2026-10-14T11:00:00.000Z",
-			continued: "2026-10-14T11:00:00.000Z",
-			late: "2026-10-23T15:00:00.000Z",
-			"no-chunk": "2026-10-20T08:00:00.000Z",
-			obs: "2026-10-23T15:00:00.000Z",
+		expect(requests).toEqual(["/v1/default/banks/omp/memories/list?limit=30&offset=0"]);
+		expect(response.bankId).toBe("omp");
+		expect(response.records).toHaveLength(29);
+		expect(response.records.map(record => record.id)).not.toContain("recent-2");
+		expect(response.records.at(-1)?.id).toBe("recent-29");
+		expect(response.records[0]).toEqual({
+			id: "recent-0",
+			factType: "world",
+			learnedAt: "2026-10-23T00:00:00.000Z",
+			text: "x".repeat(500),
 		});
+	});
+
+	it("loads only the selected hit and its one source chunk, with a redacted excerpt and source timestamp", async () => {
+		const requests: string[] = [];
+		const secret = `ghp_${"c".repeat(36)}`;
+		const server = Bun.serve({
+			port: 0,
+			fetch(request) {
+				const { pathname } = new URL(request.url);
+				requests.push(pathname);
+				switch (pathname) {
+					case "/v1/default/banks/omp/memories/old-hit":
+						return Response.json({
+							id: "old-hit",
+							type: "experience",
+							text: `text ${secret}`,
+							mentioned_at: "2026-10-14T09:00:00Z",
+							document_id: "session-old",
+							chunk_id: "c0",
+						});
+					case "/v1/default/chunks/c0":
+						return Response.json({
+							bank_id: "omp",
+							document_id: "session-old",
+							chunk_text: `[role: user]\n[timestamp: 2026-10-14T10:00:00.000Z]\n${secret}\n[user:end]`,
+						});
+					default:
+						return new Response(null, { status: 404 });
+				}
+			},
+		});
+		servers.push(server);
+		const settings = Settings.isolated({ "hindsight.apiUrl": server.url.origin, "hindsight.scoping": "global" });
+		const response = await hindsightStatsMemory(async () => settings).detail("old-hit");
+
+		expect(requests).toEqual(["/v1/default/banks/omp/memories/old-hit", "/v1/default/chunks/c0"]);
+		expect(response).toEqual({
+			record: {
+				id: "old-hit",
+				factType: "experience",
+				text: "text [REDACTED]",
+				learnedAt: "2026-10-14T09:00:00.000Z",
+			},
+			source: {
+				documentId: "session-old",
+				excerpt: expect.stringContaining("[REDACTED]"),
+				messageAt: "2026-10-14T10:00:00.000Z",
+			},
+			sourceMemories: [],
+		});
+		expect(JSON.stringify(response)).not.toContain(secret);
+	});
+
+	it("keeps record and document metadata when the chunk endpoint is unavailable", async () => {
+		const server = Bun.serve({
+			port: 0,
+			fetch(request) {
+				if (new URL(request.url).pathname.endsWith("/memories/hit")) {
+					return Response.json({
+						id: "hit",
+						type: "world",
+						text: "A fact",
+						document_id: "session-1",
+						chunk_id: "c0",
+					});
+				}
+				return new Response(null, { status: 404 });
+			},
+		});
+		servers.push(server);
+		const settings = Settings.isolated({ "hindsight.apiUrl": server.url.origin, "hindsight.scoping": "global" });
+		const provider = hindsightStatsMemory(async () => settings);
+		expect((await provider.detail("hit"))?.source).toEqual({
+			documentId: "session-1",
+			excerpt: null,
+			messageAt: null,
+		});
+		expect(await provider.detail("gone")).toBeNull();
+	});
+
+	it("bounds an on-demand neighborhood to one low-budget recall and twelve other hits", async () => {
+		const requests: { path: string; body: unknown }[] = [];
+		const server = Bun.serve({
+			port: 0,
+			async fetch(request) {
+				const path = new URL(request.url).pathname;
+				requests.push({ path, body: request.method === "POST" ? await request.json() : null });
+				if (!path.endsWith("/memories/recall")) return new Response(null, { status: 404 });
+				return Response.json({
+					results: ["selected", ...Array.from({ length: 30 }, (_, index) => `neighbor-${index}`)].map(id => ({
+						id,
+						text: id,
+						document_id: `session-${id}`,
+						chunk_id: `chunk-${id}`,
+					})),
+				});
+			},
+		});
+		servers.push(server);
+		const settings = Settings.isolated({ "hindsight.apiUrl": server.url.origin, "hindsight.scoping": "global" });
+		const { results } = await hindsightStatsMemory(async () => settings).search("related to this fact", "selected");
+
+		expect(requests).toEqual([
+			{
+				path: "/v1/default/banks/omp/memories/recall",
+				body: expect.objectContaining({ query: "related to this fact", budget: "low", max_tokens: 1024 }),
+			},
+		]);
+		expect(results.map(hit => hit.id)).toEqual(Array.from({ length: 12 }, (_, index) => `neighbor-${index}`));
 	});
 });
 
 describe("searchHindsightMemory", () => {
-	it("recalls over the bank and returns redacted hits in rank order", async () => {
+	it("recalls over the whole bank without fetching chunks and returns redacted hits in rank order", async () => {
 		const secret = `ghp_${"b".repeat(36)}`;
 		const queries: unknown[] = [];
 		const server = Bun.serve({
 			port: 0,
 			async fetch(request) {
-				queries.push({ path: new URL(request.url).pathname, body: await request.json() });
+				queries.push({
+					path: new URL(request.url).pathname,
+					body: request.method === "POST" ? await request.json() : null,
+				});
 				return Response.json({
 					results: [
-						{ id: "r1", text: `token ${secret}`, type: "experience", mentioned_at: "2026-10-22T00:00:00Z" },
-						{ id: "r2", text: "plain", type: "mystery" },
+						{
+							id: "r1",
+							text: `token ${secret}`,
+							type: "experience",
+							mentioned_at: "2026-10-22T00:00:00Z",
+							document_id: "doc-a",
+							chunk_id: "chunk-a",
+						},
+						{ id: "r2", text: "plain", type: "mystery", document_id: "doc-b", chunk_id: "chunk-b" },
 					],
 				});
 			},
@@ -161,7 +270,7 @@ describe("searchHindsightMemory", () => {
 		expect(queries).toEqual([
 			{
 				path: "/v1/default/banks/omp/memories/recall",
-				body: expect.objectContaining({ query: "cluster-a reservations" }),
+				body: expect.objectContaining({ query: "cluster-a reservations", budget: "mid", max_tokens: 4096 }),
 			},
 		]);
 		expect(response.results.map(hit => [hit.id, hit.factType, hit.learnedAt])).toEqual([

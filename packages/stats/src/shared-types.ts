@@ -1183,10 +1183,7 @@ export interface MemoryGraphFact {
 	id: string;
 	factType: MemoryFactType;
 	text: string;
-	/**
-	 * ISO time the conversation said it: the transcript message the fact was extracted from (an
-	 * observation: its newest source), falling back to the conversation's start when unknown.
-	 */
+	/** ISO conversation timestamp from the bank, or the newest loaded source for an observation. */
 	learnedAt: string | null;
 	tags: string[];
 	/** Number of source facts behind an observation; 1 for plain facts. */
@@ -1220,15 +1217,26 @@ export interface MemoryGraphResponse {
 	edges: MemoryGraphEdge[];
 }
 
-/** One memory recalled by Hindsight's retrieval (semantic, keyword, graph, and temporal, then reranked). */
-export interface MemorySearchHit {
+/** A compact memory preview from recent records or recall. */
+export interface MemoryRecord {
 	id: string;
 	factType: MemoryFactType;
 	text: string;
 	learnedAt: string | null;
 }
 
+export interface MemoryRecentResponse {
+	bankId: string | null;
+	records: MemoryRecord[];
+}
+
+export interface MemoryDetailResponse {
+	record: MemoryRecord;
+	source: { documentId: string; excerpt: string | null; messageAt: string | null } | null;
+	sourceMemories: MemoryRecord[];
+}
+
 /** `/api/memory/search` payload, best match first. */
 export interface MemorySearchResponse {
-	results: MemorySearchHit[];
+	results: MemoryRecord[];
 }

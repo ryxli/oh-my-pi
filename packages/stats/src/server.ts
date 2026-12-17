@@ -40,7 +40,12 @@ import {
 } from "./port-conflict";
 import { getStatsByModel, getTimeSeries } from "./rollup";
 import { buildSpotlightDashboardJson, getSpotlightSessionContext } from "./spotlight-aggregator";
-import type { MemoryGraphResponse, MemorySearchResponse } from "./shared-types";
+import type {
+	MemoryDetailResponse,
+	MemoryGraphResponse,
+	MemoryRecentResponse,
+	MemorySearchResponse,
+} from "./shared-types";
 import {
 	buildSessionTrace,
 	getTraceEntry,
@@ -217,8 +222,10 @@ export function setStatsCloseHandler(close: (() => void) | undefined): void {
 
 /** Host-owned memory source: the host decides which backend, bank, and redaction apply. */
 export interface StatsMemoryProvider {
+	recent(): Promise<MemoryRecentResponse>;
+	detail(id: string): Promise<MemoryDetailResponse | null>;
 	graph(): Promise<MemoryGraphResponse>;
-	search(query: string): Promise<MemorySearchResponse>;
+	search(query: string, relatedTo?: string): Promise<MemorySearchResponse>;
 }
 let memoryProvider: StatsMemoryProvider | undefined;
 /** Longest accepted memory search; retrieval embeds the whole query. */
@@ -236,6 +243,17 @@ export async function handleApi(req: Request): Promise<Response> {
 
 	if (path === "/api/status") {
 		return Response.json(statsLive().status());
+	}
+
+	if (path === "/api/memory/recent") {
+		const empty: MemoryRecentResponse = { bankId: null, records: [] };
+		return Response.json(memoryProvider ? await memoryProvider.recent() : empty);
+	}
+
+	if (path === "/api/memory/detail") {
+		const id = url.searchParams.get("id");
+		if (!id || !/^[\w-]{1,128}$/.test(id)) return Response.json({ error: "Invalid memory id" }, { status: 400 });
+		return Response.json(memoryProvider ? await memoryProvider.detail(id) : null);
 	}
 
 	if (path === "/api/memory/graph") {
@@ -256,8 +274,11 @@ export async function handleApi(req: Request): Promise<Response> {
 		const query = url.searchParams.get("q")?.trim() ?? "";
 		if (!query || query.length > MAX_MEMORY_QUERY_CHARS)
 			return Response.json({ error: `q must be 1-${MAX_MEMORY_QUERY_CHARS} characters` }, { status: 400 });
+		const relatedTo = url.searchParams.get("relatedTo");
+		if (relatedTo !== null && !/^[\w-]{1,128}$/.test(relatedTo))
+			return Response.json({ error: "Invalid related memory id" }, { status: 400 });
 		const empty: MemorySearchResponse = { results: [] };
-		return Response.json(memoryProvider ? await memoryProvider.search(query) : empty);
+		return Response.json(memoryProvider ? await memoryProvider.search(query, relatedTo ?? undefined) : empty);
 	}
 
 	if (path === "/api/stats") {
@@ -673,7 +694,7 @@ let liveServers = 0;
 export interface StartServerOptions {
 	/** Host judge for the Frustration dashboard's judge runs; replaces any previously registered one. */
 	judge?: StatsJudgeProvider;
-	/** Host memory graph for the Memory page; replaces any previously registered source. */
+	/** Host source for the Memory page; replaces any previously registered source. */
 	memory?: StatsMemoryProvider;
 }
 

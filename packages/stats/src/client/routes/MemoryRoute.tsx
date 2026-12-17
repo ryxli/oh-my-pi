@@ -1,6 +1,6 @@
 import { Crosshair, RotateCw, Search, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import { getMemoryGraph, searchMemory } from "../api";
+import { getMemoryDetail, getMemoryGraph, getRecentMemory, searchMemory } from "../api";
 import { formatInteger, formatRelativeTime } from "../data/formatters";
 import { type QueryResult, useQuery } from "../data/query";
 import { rangeMeta } from "../data/range";
@@ -10,6 +10,7 @@ import type {
 	MemoryGraphFact,
 	MemoryGraphNode,
 	MemoryGraphResponse,
+	MemoryRecord,
 	MemorySearchResponse,
 	TimeRange,
 } from "../types";
@@ -61,30 +62,240 @@ const COLOR_OPTIONS: readonly SegmentedOption<MemoryColorMode>[] = [
 ];
 
 export function MemoryRoute({ active, range }: MemoryRouteProps) {
-	// Memory lives in Hindsight, not the stats DB: stats ingest bumps must not refetch and re-lay it out.
-	const query = useQuery(["memory"], ({ signal }) => getMemoryGraph(signal), { enabled: active, live: false });
+	const [showGraph, setShowGraph] = useState(false);
 	return (
 		<div className="page">
 			<PageHeader
 				title="Memory"
-				description="Everything omp has learned from your sessions: facts, experiences, consolidated observations, and the entities they connect."
+				description="Browse recent memories or search the whole bank."
 				actions={
-					<button
-						type="button"
-						className="btn"
-						data-size="sm"
-						data-variant="ghost"
-						disabled={query.refreshing}
-						onClick={query.refetch}
-					>
-						<RotateCw size={13} /> {query.refreshing ? "Refreshing" : "Refresh"}
+					<button type="button" className="btn" data-size="sm" onClick={() => setShowGraph(!showGraph)}>
+						{showGraph ? "Back to memory search" : "Open full graph"}
 					</button>
 				}
 			/>
+			{showGraph ? <MemoryGraph active={active} range={range} /> : <MemoryBrowser active={active} />}
+		</div>
+	);
+}
+
+function MemoryBrowser({ active }: { active: boolean }) {
+	const [text, setText] = useState("");
+	const [query, setQuery] = useState("");
+	const [selected, setSelected] = useState<MemoryRecord | null>(null);
+	// Memory lives in Hindsight, not the stats DB. Ingest bumps must not run new lookups.
+	const records = useQuery(
+		["memory-records", query],
+		async ({ signal }) =>
+			query ? (await searchMemory(query, signal)).results : (await getRecentMemory(signal)).records,
+		{ enabled: active, live: false },
+	);
+	const searching = query.length > 0;
+	return (
+		<>
+			<form
+				className="memory-toolbar"
+				onSubmit={event => {
+					event.preventDefault();
+					setQuery(text.trim());
+					setSelected(null);
+				}}
+			>
+				<label className="search memory-search">
+					<Search size={14} />
+					<input
+						className="input"
+						type="search"
+						aria-label="Search the whole memory bank"
+						placeholder="Search the whole memory bank"
+						maxLength={500}
+						value={text}
+						onChange={event => setText(event.target.value)}
+					/>
+				</label>
+				<button type="submit" className="btn">
+					Search
+				</button>
+				{searching && (
+					<button
+						type="button"
+						className="btn"
+						data-variant="ghost"
+						onClick={() => {
+							setText("");
+							setQuery("");
+							setSelected(null);
+						}}
+					>
+						Show recent
+					</button>
+				)}
+			</form>
+			<div className="memory-browser" data-panel={selected !== null}>
+				<Card
+					title={searching ? `Results for “${query}”` : "Recent memories"}
+					actions={<MemoryRefresh query={records} />}
+				>
+					<QueryView
+						query={records.stale ? { ...records, data: null } : records}
+						skeleton={<ChartSkeleton height={150} />}
+						isEmpty={rows => rows.length === 0}
+						empty={
+							<EmptyState
+								title={searching ? "No memories match" : "No recent memories"}
+								hint={searching ? undefined : "Configure a Hindsight bank to browse its memories."}
+							/>
+						}
+					>
+						{rows => <MemoryRows records={rows} onSelect={setSelected} />}
+					</QueryView>
+				</Card>
+				{selected && (
+					<MemoryRecordDetails
+						key={selected.id}
+						record={selected}
+						active={active}
+						onSelect={setSelected}
+						onClose={() => setSelected(null)}
+					/>
+				)}
+			</div>
+		</>
+	);
+}
+
+function MemoryRefresh({ query }: { query: Pick<QueryResult<unknown>, "refreshing" | "refetch"> }) {
+	return (
+		<button
+			type="button"
+			className="btn"
+			data-size="sm"
+			data-variant="ghost"
+			disabled={query.refreshing}
+			onClick={query.refetch}
+		>
+			<RotateCw size={13} /> {query.refreshing ? "Refreshing" : "Refresh"}
+		</button>
+	);
+}
+
+function MemoryRows({ records, onSelect }: { records: MemoryRecord[]; onSelect: (record: MemoryRecord) => void }) {
+	return records.map(record => <FactRow key={record.id} {...record} onClick={() => onSelect(record)} />);
+}
+
+function MemoryRecordDetails({
+	record,
+	active,
+	onSelect,
+	onClose,
+}: {
+	record: MemoryRecord;
+	active: boolean;
+	onSelect: (record: MemoryRecord) => void;
+	onClose: () => void;
+}) {
+	const [showRelated, setShowRelated] = useState(false);
+	const detail = useQuery(["memory-detail", record.id], ({ signal }) => getMemoryDetail(record.id, signal), {
+		enabled: active,
+		live: false,
+	});
+	const selected = detail.data?.record ?? record;
+	const seed = record.text.trim();
+	const related = useQuery(
+		["memory-related", record.id, seed],
+		({ signal }) => searchMemory(seed, signal, record.id),
+		{ enabled: active && showRelated && seed.length > 0, live: false },
+	);
+	const source = detail.data?.source;
+	const sources = detail.data?.sourceMemories ?? [];
+	return (
+		<Card
+			title={FACT_LABEL[selected.factType]}
+			actions={
+				<button className="btn" type="button" data-size="sm" aria-label="Close memory details" onClick={onClose}>
+					<X size={14} />
+				</button>
+			}
+		>
+			<div className="memory-details">
+				<p className="memory-text">{selected.text}</p>
+				{selected.learnedAt && (
+					<p className="memory-note">
+						Bank timestamp:{" "}
+						<time dateTime={selected.learnedAt}>{new Date(selected.learnedAt).toLocaleString()}</time>
+					</p>
+				)}
+				{detail.loading || (!detail.data && detail.refreshing) ? (
+					<p className="memory-note" role="status">
+						Loading source details…
+					</p>
+				) : detail.error ? (
+					<p className="memory-note" role="status">
+						Source details could not be loaded.{" "}
+						<button type="button" className="memory-link" onClick={detail.refetch}>
+							Retry
+						</button>
+					</p>
+				) : (
+					!source && sources.length === 0 && <p className="memory-note">No source details available.</p>
+				)}
+				{source && (
+					<section>
+						<h3>Source document</h3>
+						<p className="memory-note">{source.documentId}</p>
+						{source.messageAt && (
+							<p className="memory-note">
+								Source chunk time:{" "}
+								<time dateTime={source.messageAt}>{new Date(source.messageAt).toLocaleString()}</time>
+							</p>
+						)}
+						{source.excerpt && <p className="memory-text">{source.excerpt}</p>}
+					</section>
+				)}
+				{sources.length > 0 && (
+					<section>
+						<h3>Consolidated from</h3>
+						<MemoryRows records={sources} onSelect={onSelect} />
+					</section>
+				)}
+				<section>
+					<button
+						className="btn"
+						data-size="sm"
+						type="button"
+						disabled={!seed}
+						aria-expanded={showRelated}
+						onClick={() => setShowRelated(!showRelated)}
+					>
+						{showRelated ? "Hide related memories" : "Show related memories"}
+					</button>
+					{showRelated && (
+						<QueryView
+							query={related.stale ? { ...related, data: null } : related}
+							skeleton={<ChartSkeleton height={90} />}
+							isEmpty={response => response.results.length === 0}
+							empty={<p className="memory-note">No related memories found.</p>}
+						>
+							{response => <MemoryRows records={response.results} onSelect={onSelect} />}
+						</QueryView>
+					)}
+				</section>
+			</div>
+		</Card>
+	);
+}
+
+function MemoryGraph({ active, range }: MemoryRouteProps) {
+	const query = useQuery(["memory-graph"], ({ signal }) => getMemoryGraph(signal), { enabled: active, live: false });
+	return (
+		<>
+			<div className="memory-toolbar">
+				<MemoryRefresh query={query} />
+			</div>
 			<QueryView
 				query={query}
 				skeleton={<ChartSkeleton height={SKELETON_HEIGHT} />}
-				isEmpty={(response: MemoryGraphResponse) => response.nodes.length === 0}
+				isEmpty={response => response.nodes.length === 0}
 				empty={
 					<EmptyState
 						title="No memories yet"
@@ -94,7 +305,7 @@ export function MemoryRoute({ active, range }: MemoryRouteProps) {
 			>
 				{response => <MemoryExplorer graph={response} range={range} />}
 			</QueryView>
-		</div>
+		</>
 	);
 }
 

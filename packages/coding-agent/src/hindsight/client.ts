@@ -452,6 +452,21 @@ export class HindsightApi implements HindsightClientApi {
 		);
 	}
 
+	/** Read one memory without listing the bank. */
+	async getMemory(bankId: string, id: string): Promise<unknown> {
+		return this.#request(
+			"GET",
+			`/v1/default/banks/${encodeURIComponent(bankId)}/memories/${encodeURIComponent(id)}`,
+			"getMemory",
+			{ allow404: true },
+		);
+	}
+
+	/** Read one source chunk without paging through the rest of its document. */
+	async getChunk(id: string): Promise<unknown> {
+		return this.#request("GET", `/v1/default/chunks/${encodeURIComponent(id)}`, "getChunk", { allow404: true });
+	}
+
 	/** Bulk-list documents in a bank. */
 	async listDocuments(bankId: string, options?: ListDocumentsOptions): Promise<ListDocumentsResponse> {
 		return this.#request<ListDocumentsResponse>(
