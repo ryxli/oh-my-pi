@@ -102,7 +102,6 @@ describe("stats memory browser", () => {
 							state: index === 2 ? "invalidated" : "valid",
 						}),
 					),
-					total: 5000,
 				});
 			},
 		});
@@ -110,7 +109,7 @@ describe("stats memory browser", () => {
 		const settings = Settings.isolated({ "hindsight.apiUrl": server.url.origin, "hindsight.scoping": "global" });
 		const response = await hindsightStatsMemory(async () => settings).recent();
 
-		expect(requests).toEqual(["/v1/default/banks/omp/memories/list?limit=30&offset=0"]);
+		expect(requests).toEqual(["/v1/default/banks/omp/memories/list?limit=30&offset=0&include_total=false"]);
 		expect(response.bankId).toBe("omp");
 		expect(response.records).toHaveLength(29);
 		expect(response.records.map(record => record.id)).not.toContain("recent-2");

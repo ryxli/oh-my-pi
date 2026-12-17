@@ -104,7 +104,9 @@ async function readHindsightRecentMemory(settings: Settings): Promise<MemoryRece
 	const bank = openBank(settings);
 	if (!bank) return { bankId: null, records: [] };
 	const { bankId, client } = bank;
-	const page = MemoryUnitPage.assert(await client.listMemories(bankId, { limit: RECENT_LIMIT, offset: 0 }));
+	const page = MemoryUnitPage.pick("items").assert(
+		await client.listMemories(bankId, { limit: RECENT_LIMIT, offset: 0, includeTotal: false }),
+	);
 	return {
 		bankId,
 		records: page.items

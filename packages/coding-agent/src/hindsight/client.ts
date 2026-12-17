@@ -147,6 +147,7 @@ export interface CreateBankOptions extends HindsightRequestOptions {
 export interface ListMemoriesOptions extends HindsightRequestOptions {
 	limit?: number;
 	offset?: number;
+	includeTotal?: boolean;
 	type?: string;
 	q?: string;
 	consolidationState?: ConsolidationState;
@@ -446,6 +447,7 @@ export class HindsightApi implements HindsightClientApi {
 					consolidation_state: options?.consolidationState,
 					limit: options?.limit,
 					offset: options?.offset,
+					include_total: options?.includeTotal,
 				},
 				signal: options?.signal,
 			},
