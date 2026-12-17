@@ -133,12 +133,24 @@ function MemoryBrowser({ active }: { active: boolean }) {
 			</form>
 			<div className="memory-browser" data-panel={selected !== null}>
 				<Card
-					title={searching ? `Results for “${query}”` : "Recent memories"}
+					title={
+						records.stale
+							? records.error
+								? "Previous results"
+								: "Updating memories…"
+							: searching
+								? `Results for “${query}”`
+								: "Recent memories"
+					}
 					actions={<MemoryRefresh query={records} />}
 				>
 					<QueryView
-						query={records.stale ? { ...records, data: null } : records}
-						skeleton={<ChartSkeleton height={150} />}
+						query={records}
+						skeleton={
+							<p className="memory-note" role="status">
+								Loading recent memories…
+							</p>
+						}
 						isEmpty={rows => rows.length === 0}
 						empty={
 							<EmptyState
